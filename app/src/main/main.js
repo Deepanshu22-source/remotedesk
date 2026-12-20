@@ -124,7 +124,6 @@ function setKeepAwake(enabled) {
 }
 
 let mainWindow = null;
-let overlayWindow = null;
 let tray = null;
 let isQuitting = false;
 let selectedSource = null;
@@ -400,85 +399,6 @@ function createTray() {
   }
 }
 
-function getSharedDisplayWorkArea() {
-  const displays = screen.getAllDisplays();
-  const match =
-    (selectedSource?.displayId && displays.find((d) => String(d.id) === String(selectedSource.displayId))) ||
-    screen.getPrimaryDisplay();
-  return match.workArea;
-}
-
-function positionOverlayWindow() {
-  if (!overlayWindow || overlayWindow.isDestroyed()) return;
-  const wa = getSharedDisplayWorkArea();
-  const width = 580;
-  const height = 52;
-  const x = Math.round(wa.x + (wa.width - width) / 2);
-  const y = Math.round(wa.y + wa.height - height - 18);
-  overlayWindow.setBounds({ x, y, width, height });
-}
-
-function destroySharingOverlay() {
-  if (!overlayWindow) return;
-  const win = overlayWindow;
-  overlayWindow = null;
-  if (!win.isDestroyed()) {
-    win.removeAllListeners('closed');
-    win.destroy();
-  }
-}
-
-function syncSharingOverlay() {
-  if (IS_SMOKE || isQuitting || !hostState.active) {
-    destroySharingOverlay();
-    return;
-  }
-
-  if (!overlayWindow || overlayWindow.isDestroyed()) {
-    overlayWindow = new BrowserWindow({
-      width: 580,
-      height: 52,
-      frame: false,
-      transparent: true,
-      resizable: false,
-      movable: true,
-      minimizable: false,
-      maximizable: false,
-      closable: false,
-      fullscreenable: false,
-      skipTaskbar: true,
-      show: false,
-      hasShadow: false,
-      webPreferences: {
-        preload: path.join(__dirname, 'overlayPreload.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
-    });
-    // Stay visible on top of all apps, windows, and fullscreen spaces (just like Chrome Remote Desktop).
-    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
-    try {
-      overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    } catch {
-      overlayWindow.setVisibleOnAllWorkspaces(true);
-    }
-    positionOverlayWindow();
-    overlayWindow.loadFile(path.join(__dirname, '..', 'renderer', 'sharingOverlay.html'));
-    overlayWindow.once('ready-to-show', () => {
-      if (overlayWindow && !overlayWindow.isDestroyed() && hostState.active) {
-        overlayWindow.showInactive();
-        overlayWindow.webContents.send('overlay:state', hostState);
-      }
-    });
-    overlayWindow.on('closed', () => {
-      overlayWindow = null;
-    });
-  } else {
-    overlayWindow.webContents.send('overlay:state', hostState);
-  }
-}
-
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1140,
@@ -615,9 +535,6 @@ function registerIpcHandlers() {
       bounds: sourceInfo.bounds || null,
     };
     inputController.setDisplayBounds(selectedSource.kind === 'screen' ? selectedSource.bounds : null);
-    if (overlayWindow && !overlayWindow.isDestroyed() && hostState.active) {
-      positionOverlayWindow();
-    }
     return { ok: true, selectedSource };
   });
 
@@ -732,7 +649,6 @@ function registerIpcHandlers() {
       displayResizer.restoreOriginal().catch(() => {});
     }
     updateTrayUI();
-    syncSharingOverlay();
     updateGlobalShortcuts();
 
     if (process.platform === 'darwin' && app.dock) {
@@ -790,21 +706,6 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle('overlay:get-state', () => hostState);
-  ipcMain.on('overlay:pause-toggle', () => {
-    mainWindow?.webContents.send('tray:action', 'pause-toggle');
-  });
-  ipcMain.on('overlay:stop-sharing', () => {
-    mainWindow?.webContents.send('tray:action', 'disconnect');
-  });
-  ipcMain.on('overlay:open-app', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
-  });
-
   ipcMain.on('smoke:result', (_event, result) => {
     if (!IS_SMOKE) return;
     console.log(`SMOKE_RESULT:${JSON.stringify({ ...result, nutJs: nutLoadResult })}`);
@@ -847,7 +748,6 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   isQuitting = true;
-  destroySharingOverlay();
   setKeepAwake(false);
   displayResizer.restoreOriginal().catch(() => {});
   hostFileReceiver?.abortAll();
