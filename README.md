@@ -2,6 +2,8 @@
 
 A legitimate, transparent, consent-based cross-platform Remote Desktop application built with **Electron**, **WebRTC**, **Node.js / Socket.io**, and **@nut-tree-fork/nut-js**.
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Deepanshu22-source/remotedesk)
+
 ## Key Features & Privacy Controls
 - **Explicit consent required:** Every connection needs a valid Device ID + 6-digit PIN **plus** the Host clicking **Allow (View + Control)**, **Allow (View Only)**, or **Decline**.
 - **Always visible:** Active sessions show a persistent status bar inside the app, a live menu-bar / system-tray icon & tooltip, and native OS screen-capture indicators. (No stealth or covert capture features.)
