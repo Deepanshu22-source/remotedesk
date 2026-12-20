@@ -33,7 +33,7 @@
     ctx.fillText('Remote mouse & keyboard input is blocked.', canvas.width / 2, canvas.height / 2 + 34);
 
     const stream = canvas.captureStream(1);
-    return { stream, track: stream.getVideoTracks()[0] };
+    return { stream, track: stream.getVideoTracks()[0], canvas };
   }
 
   function mergeIceServers(localServers, serverServers) {
@@ -71,6 +71,7 @@
       getAudioMode,
       getAllowDataSync,
       getAllowResolutionResize,
+      getSignalingUrl,
       onEvent,
       onLog,
     }) {
@@ -84,6 +85,7 @@
       this.getAudioMode = getAudioMode || (() => 'loopback');
       this.getAllowDataSync = getAllowDataSync || (() => true);
       this.getAllowResolutionResize = getAllowResolutionResize || (() => true);
+      this.getSignalingUrl = getSignalingUrl || (() => '');
       this.onEvent = onEvent;
       this.onLog = onLog;
 
@@ -109,6 +111,14 @@
       this.pauseCanvas = null;
       this.clipboardTimer = null;
       this.heartbeatTimer = null;
+      this.keepWarmTimer = null;
+      this.fallbackWatchdog = null;
+      this.fallbackInterval = null;
+      this.fallbackVideo = null;
+      this.fallbackCanvas = null;
+      this.fallbackSeq = 0;
+      this.fallbackAckedSeq = 0;
+      this.fallbackLastAckAt = 0;
       this.lastHostClipboard = '';
 
       this._bindSocketEvents();
@@ -206,6 +216,17 @@
         }
       });
 
+      this.socket.on('webrtc:fallback-ack', (data) => {
+        if (data?.sessionId !== this.sessionId) return;
+        this.fallbackAckedSeq = Math.max(this.fallbackAckedSeq, Number(data.seq) || 0);
+        this.fallbackLastAckAt = Date.now();
+      });
+
+      this.socket.on('webrtc:fallback-control', (data) => {
+        if (data?.sessionId !== this.sessionId || !data?.payload) return;
+        this._handleControlMessage(data.payload);
+      });
+
       this.socket.on('session:ended', (data) => {
         if (!this.sessionId || (data?.sessionId && data.sessionId !== this.sessionId)) return;
         this.onLog(`Session ended: ${data?.reason || 'Peer disconnected'}`);
@@ -283,12 +304,25 @@
           }
         });
       }, 25000);
+
+      // Keep cloud free-tier hosts (e.g. Render) warm while actively waiting to share.
+      this.keepWarmTimer = setInterval(() => {
+        if (!this.isHosting) return;
+        const baseUrl = String(this.getSignalingUrl() || '').replace(/\/+$/, '');
+        if (/^https?:\/\//i.test(baseUrl)) {
+          fetch(`${baseUrl}/health`).catch(() => {});
+        }
+      }, 240_000);
     }
 
     _stopHeartbeat() {
       if (this.heartbeatTimer) {
         clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = null;
+      }
+      if (this.keepWarmTimer) {
+        clearInterval(this.keepWarmTimer);
+        this.keepWarmTimer = null;
       }
     }
 
@@ -442,14 +476,45 @@
 
         this.pc.onconnectionstatechange = () => {
           const state = this.pc?.connectionState;
-          if (state === 'failed' || state === 'closed') {
+          if (state === 'connected') {
+            this._stopFallbackRelay();
+            return;
+          }
+          if (state === 'failed' || state === 'disconnected') {
             if (this.sessionId) {
-              this.disconnectSession(`WebRTC connection ${state}`);
+              this.onLog(`Direct WebRTC ${state} — enabling HTTPS relay fallback.`);
+              this._startFallbackRelay();
             }
+            return;
+          }
+          if (state === 'closed' && this.sessionId) {
+            this.disconnectSession('WebRTC connection closed');
           }
         };
 
         this.videoSender = this.pc.addTrack(videoTrack, this.captureStream);
+        // Prefer H.264 / VP8 for iPadOS Safari & Android hardware decoding compatibility.
+        try {
+          const transceiver = this.pc.getTransceivers().find((t) => t.sender === this.videoSender);
+          if (
+            transceiver &&
+            typeof transceiver.setCodecPreferences === 'function' &&
+            typeof RTCRtpReceiver !== 'undefined' &&
+            typeof RTCRtpReceiver.getCapabilities === 'function'
+          ) {
+            const caps = RTCRtpReceiver.getCapabilities('video');
+            if (caps && Array.isArray(caps.codecs)) {
+              const preferred = [
+                ...caps.codecs.filter((c) => /video\/H264/i.test(c.mimeType)),
+                ...caps.codecs.filter((c) => /video\/VP8/i.test(c.mimeType)),
+                ...caps.codecs.filter((c) => !/video\/(H264|VP8)/i.test(c.mimeType)),
+              ];
+              if (preferred.length > 0) transceiver.setCodecPreferences(preferred);
+            }
+          }
+        } catch {
+          // ignore if codec preferences unsupported
+        }
         if (this.audioTrack) {
           this.pc.addTrack(this.audioTrack, this.captureStream);
           this.onLog('Streaming desktop audio with screen.');
@@ -480,61 +545,13 @@
           this._startClipboardWatcher();
         };
         this.dataChannel.onmessage = (event) => {
-          if (!this.allowControl || this.paused) return;
           let payload;
           try {
             payload = JSON.parse(event.data);
           } catch {
             return;
           }
-
-          if (payload.type === 'switch-screen') {
-            this.switchScreen(payload.screenId);
-            return;
-          }
-          if (payload.type === 'set-resolution') {
-            if (!this.getAllowResolutionResize()) return;
-            window.remoteDesk.setDisplayMode({
-              width: Number(payload.width),
-              height: Number(payload.height),
-              hiDpi: Boolean(payload.hiDpi),
-            }).then((res) => {
-              if (res?.ok) {
-                this.onLog(`Resized display to ${payload.width}×${payload.height} (auto-restores on disconnect)`);
-                setTimeout(() => this.sendResolutionsList(), 400);
-              } else {
-                this.onLog(`Display resize failed: ${res?.error || 'unknown error'}`);
-              }
-            }).catch(() => {});
-            return;
-          }
-          if (payload.type === 'restore-resolution') {
-            window.remoteDesk.restoreDisplayMode().then((res) => {
-              if (res?.ok && res.restored) {
-                this.onLog('Restored original display resolution.');
-                setTimeout(() => this.sendResolutionsList(), 400);
-              }
-            }).catch(() => {});
-            return;
-          }
-          if (payload.type === 'clipboard-push') {
-            if (!this.getAllowDataSync() || typeof payload.text !== 'string') return;
-            this.lastHostClipboard = payload.text;
-            window.remoteDesk.writeHostClipboard(payload.text).catch(() => {});
-            return;
-          }
-          if (payload.type === 'clipboard-pull') {
-            if (!this.getAllowDataSync()) return;
-            window.remoteDesk.readHostClipboard().then((res) => {
-              if (res?.ok) {
-                this.lastHostClipboard = res.text;
-                this._sendControl({ type: 'clipboard-data', text: res.text });
-              }
-            }).catch(() => {});
-            return;
-          }
-
-          window.remoteDesk.sendRemoteInput(payload);
+          this._handleControlMessage(payload);
         };
 
         const offer = await this.pc.createOffer();
@@ -543,19 +560,183 @@
           sessionId: this.sessionId,
           sdp: this.pc.localDescription.toJSON(),
         });
+
+        // If direct P2P WebRTC hasn't connected within 3s (e.g. strict 4G/5G/iPad NAT), start relay fallback.
+        if (this.fallbackWatchdog) clearTimeout(this.fallbackWatchdog);
+        this.fallbackWatchdog = setTimeout(() => {
+          if (this.sessionId && !this._isWebRtcConnected()) {
+            this.onLog('Direct WebRTC slow to connect — enabling HTTPS relay fallback.');
+            this._startFallbackRelay();
+            this.sendScreensList();
+            this.sendResolutionsList();
+            this._sendControl({ type: 'audio-status', hasAudio: Boolean(this.audioTrack) });
+            this._startClipboardWatcher();
+          }
+        }, 3000);
       } catch (err) {
         this.onLog(`Capture/WebRTC error: ${err.message}`);
         this.disconnectSession(`Could not start screen sharing: ${err.message}`);
       }
     }
 
+    _isWebRtcConnected() {
+      return Boolean(
+        this.pc &&
+        (this.pc.connectionState === 'connected' || this.pc.iceConnectionState === 'connected' || this.pc.iceConnectionState === 'completed')
+      );
+    }
+
+    _startFallbackRelay() {
+      if (this.fallbackInterval || !this.sessionId || !this.captureStream) return;
+
+      if (!this.fallbackVideo) {
+        this.fallbackVideo = document.createElement('video');
+        this.fallbackVideo.muted = true;
+        this.fallbackVideo.playsInline = true;
+        this.fallbackVideo.srcObject = this.captureStream;
+        this.fallbackVideo.play().catch(() => {});
+      }
+      if (!this.fallbackCanvas) {
+        this.fallbackCanvas = document.createElement('canvas');
+      }
+      this.fallbackSeq = 0;
+      this.fallbackAckedSeq = 0;
+      this.fallbackLastAckAt = Date.now();
+
+      this.fallbackInterval = setInterval(() => {
+        if (!this.sessionId || !this.socket?.connected) {
+          this._stopFallbackRelay();
+          return;
+        }
+        if (this._isWebRtcConnected()) {
+          this._stopFallbackRelay();
+          return;
+        }
+        if (this.fallbackSeq - this.fallbackAckedSeq > 2 && Date.now() - this.fallbackLastAckAt < 1500) {
+          return;
+        }
+
+        const ctx = this.fallbackCanvas.getContext('2d');
+        if (!ctx) return;
+
+        let width = 1280;
+        let height = 720;
+        if (this.paused) {
+          if (!this.pauseCanvas) this.pauseCanvas = createPauseStreamTrack();
+          this.fallbackCanvas.width = width;
+          this.fallbackCanvas.height = height;
+          ctx.drawImage(this.pauseCanvas.canvas, 0, 0, width, height);
+        } else {
+          const vw = this.fallbackVideo?.videoWidth || 0;
+          const vh = this.fallbackVideo?.videoHeight || 0;
+          if (!vw || !vh) return;
+          const scale = Math.min(1, 1280 / vw);
+          width = Math.max(2, Math.round(vw * scale));
+          height = Math.max(2, Math.round(vh * scale));
+          this.fallbackCanvas.width = width;
+          this.fallbackCanvas.height = height;
+          ctx.drawImage(this.fallbackVideo, 0, 0, width, height);
+        }
+
+        let dataUrl = '';
+        try {
+          dataUrl = this.fallbackCanvas.toDataURL('image/jpeg', 0.6);
+        } catch {
+          return;
+        }
+        this.fallbackSeq += 1;
+        this.socket.emit('webrtc:fallback-frame', {
+          sessionId: this.sessionId,
+          seq: this.fallbackSeq,
+          width,
+          height,
+          dataUrl,
+        });
+      }, 95);
+    }
+
+    _stopFallbackRelay() {
+      if (this.fallbackWatchdog) {
+        clearTimeout(this.fallbackWatchdog);
+        this.fallbackWatchdog = null;
+      }
+      if (this.fallbackInterval) {
+        clearInterval(this.fallbackInterval);
+        this.fallbackInterval = null;
+      }
+      if (this.fallbackVideo) {
+        try { this.fallbackVideo.srcObject = null; } catch { /* noop */ }
+        this.fallbackVideo = null;
+      }
+      this.fallbackCanvas = null;
+    }
+
+    _handleControlMessage(payload) {
+      if (!this.allowControl || this.paused || !payload || typeof payload !== 'object') return;
+
+      if (payload.type === 'switch-screen') {
+        this.switchScreen(payload.screenId);
+        return;
+      }
+      if (payload.type === 'set-resolution') {
+        if (!this.getAllowResolutionResize()) return;
+        window.remoteDesk.setDisplayMode({
+          width: Number(payload.width),
+          height: Number(payload.height),
+          hiDpi: Boolean(payload.hiDpi),
+        }).then((res) => {
+          if (res?.ok) {
+            this.onLog(`Resized display to ${payload.width}×${payload.height} (auto-restores on disconnect)`);
+            setTimeout(() => this.sendResolutionsList(), 400);
+          } else {
+            this.onLog(`Display resize failed: ${res?.error || 'unknown error'}`);
+          }
+        }).catch(() => {});
+        return;
+      }
+      if (payload.type === 'restore-resolution') {
+        window.remoteDesk.restoreDisplayMode().then((res) => {
+          if (res?.ok && res.restored) {
+            this.onLog('Restored original display resolution.');
+            setTimeout(() => this.sendResolutionsList(), 400);
+          }
+        }).catch(() => {});
+        return;
+      }
+      if (payload.type === 'clipboard-push') {
+        if (!this.getAllowDataSync() || typeof payload.text !== 'string') return;
+        this.lastHostClipboard = payload.text;
+        window.remoteDesk.writeHostClipboard(payload.text).catch(() => {});
+        return;
+      }
+      if (payload.type === 'clipboard-pull') {
+        if (!this.getAllowDataSync()) return;
+        window.remoteDesk.readHostClipboard().then((res) => {
+          if (res?.ok) {
+            this.lastHostClipboard = res.text;
+            this._sendControl({ type: 'clipboard-data', text: res.text });
+          }
+        }).catch(() => {});
+        return;
+      }
+
+      window.remoteDesk.sendRemoteInput(payload);
+    }
+
     _sendControl(payload) {
       if (this.dataChannel && this.dataChannel.readyState === 'open') {
         try {
           this.dataChannel.send(JSON.stringify(payload));
+          return;
         } catch {
-          // ignore
+          // fall through to socket relay
         }
+      }
+      if (this.sessionId && this.socket?.connected) {
+        this.socket.emit('webrtc:fallback-control', {
+          sessionId: this.sessionId,
+          payload,
+        });
       }
     }
 
@@ -601,6 +782,10 @@
           for (const t of this.captureStream.getVideoTracks()) t.stop();
         }
         this.captureStream = nextStream;
+        if (this.fallbackVideo) {
+          this.fallbackVideo.srcObject = nextStream;
+          this.fallbackVideo.play().catch(() => {});
+        }
         this.onEvent('screen-switched', target);
         this.onLog(`Switched shared display to ${target.name}`);
         this.sendScreensList();
@@ -619,7 +804,8 @@
       this._stopClipboardWatcher();
       this.clipboardTimer = setInterval(async () => {
         if (!this.sessionId || !this.allowControl || this.paused || !this.getAllowDataSync()) return;
-        if (!this.dataChannel || this.dataChannel.readyState !== 'open') return;
+        const canSend = (this.dataChannel && this.dataChannel.readyState === 'open') || Boolean(this.socket?.connected);
+        if (!canSend) return;
         try {
           const res = await window.remoteDesk.readHostClipboard();
           if (res?.ok && res.text && res.text !== this.lastHostClipboard) {
@@ -738,6 +924,7 @@
 
     _cleanupSession() {
       this._stopClipboardWatcher();
+      this._stopFallbackRelay();
       this.sessionId = null;
       this.peerName = '';
       this.allowControl = false;

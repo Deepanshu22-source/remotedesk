@@ -72,7 +72,9 @@ function createSignalingServer(options = {}) {
       origin: corsOrigin,
       methods: ['GET', 'POST'],
     },
-    maxHttpBufferSize: 1e6,
+    maxHttpBufferSize: 5e6,
+    pingInterval: 20000,
+    pingTimeout: 25000,
   });
 
   const rooms = new RoomManager(options.rateLimiter);
@@ -387,6 +389,37 @@ function createSignalingServer(options = {}) {
       io.to(target.targetSocketId).emit('webrtc:ice-candidate', {
         sessionId: target.session.sessionId,
         candidate: payload.candidate,
+      });
+    });
+
+    socket.on('webrtc:fallback-frame', (payload) => {
+      const target = rooms.getRelayTarget(socket.id, payload?.sessionId);
+      if (!target || target.senderRole !== 'host' || typeof payload?.dataUrl !== 'string') return;
+      if (payload.dataUrl.length > 2_500_000) return;
+      io.to(target.targetSocketId).volatile.emit('webrtc:fallback-frame', {
+        sessionId: target.session.sessionId,
+        seq: Number(payload.seq) || 0,
+        width: Number(payload.width) || 1280,
+        height: Number(payload.height) || 720,
+        dataUrl: payload.dataUrl,
+      });
+    });
+
+    socket.on('webrtc:fallback-ack', (payload) => {
+      const target = rooms.getRelayTarget(socket.id, payload?.sessionId);
+      if (!target || target.senderRole !== 'controller') return;
+      io.to(target.targetSocketId).emit('webrtc:fallback-ack', {
+        sessionId: target.session.sessionId,
+        seq: Number(payload?.seq) || 0,
+      });
+    });
+
+    socket.on('webrtc:fallback-control', (payload) => {
+      const target = rooms.getRelayTarget(socket.id, payload?.sessionId);
+      if (!target || !payload?.payload || typeof payload.payload !== 'object') return;
+      io.to(target.targetSocketId).emit('webrtc:fallback-control', {
+        sessionId: target.session.sessionId,
+        payload: payload.payload,
       });
     });
 

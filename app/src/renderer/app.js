@@ -948,6 +948,7 @@
       getAudioMode: () => $('selectAudioSource').value || 'loopback',
       getAllowDataSync: () => $('chkAllowDataSync').checked,
       getAllowResolutionResize: () => $('chkAllowResize').checked,
+      getSignalingUrl: () => settings?.signalingUrl || '',
       onLog: addLog,
       onEvent: (eventName, payload) => {
         if (eventName === 'incoming-request') {

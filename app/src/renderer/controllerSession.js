@@ -48,6 +48,12 @@
 
       this.pc = null;
       this.pendingIceCandidates = [];
+      this.remoteMediaStream = null;
+      this.fallbackImgEl = document.getElementById('fallbackRemoteImg');
+      this.usingFallback = false;
+      this.fallbackWidth = 1280;
+      this.fallbackHeight = 720;
+      this.fallbackFrameCount = 0;
       this.dataChannel = null;
       this.fileTransfer = null;
       this.statsTimer = null;
@@ -144,6 +150,40 @@
         } catch {
           // ignore stale candidates
         }
+      });
+
+      this.socket.on('webrtc:fallback-frame', (data) => {
+        if (!this.sessionId || data?.sessionId !== this.sessionId || typeof data.dataUrl !== 'string') return;
+        if (this.socket?.connected) {
+          this.socket.emit('webrtc:fallback-ack', { sessionId: this.sessionId, seq: data.seq });
+        }
+        const webrtcReady = Boolean(
+          this.videoEl.videoWidth > 0 &&
+          !this.videoEl.paused &&
+          this.pc?.connectionState === 'connected'
+        );
+        if (webrtcReady) {
+          if (this.usingFallback) {
+            this.usingFallback = false;
+            this.videoEl.classList.remove('hidden');
+            this.fallbackImgEl?.classList.add('hidden');
+          }
+          return;
+        }
+        this.usingFallback = true;
+        this.fallbackWidth = Number(data.width) || 1280;
+        this.fallbackHeight = Number(data.height) || 720;
+        this.fallbackFrameCount += 1;
+        if (this.fallbackImgEl) {
+          this.fallbackImgEl.src = data.dataUrl;
+          this.fallbackImgEl.classList.remove('hidden');
+          this.videoEl.classList.add('hidden');
+        }
+      });
+
+      this.socket.on('webrtc:fallback-control', (data) => {
+        if (!this.sessionId || data?.sessionId !== this.sessionId || !data?.payload) return;
+        this._handleControlMessage(data.payload);
       });
 
       this.socket.on('host:session-state', (data) => {
@@ -281,8 +321,7 @@
         this.sessionId &&
         this.allowControl &&
         !this.hostPaused &&
-        this.dataChannel &&
-        this.dataChannel.readyState === 'open'
+        ((this.dataChannel && this.dataChannel.readyState === 'open') || Boolean(this.socket?.connected))
       );
     }
 
@@ -322,21 +361,28 @@
 
     _setupPeerConnection() {
       this.pc = new RTCPeerConnection({ iceServers: this.sessionIceServers || this.getIceServers() });
+      this.remoteMediaStream = new MediaStream();
 
       this.pc.ontrack = (event) => {
-        const stream = event.streams[0] || new MediaStream([event.track]);
-        this.videoEl.srcObject = stream;
+        if (!this.remoteMediaStream.getTracks().includes(event.track)) {
+          this.remoteMediaStream.addTrack(event.track);
+        }
         if (event.track.kind === 'audio') {
           this.remoteHasAudio = true;
           this.onEvent('session-updated', this.getState());
         }
+        if (this.videoEl.srcObject !== this.remoteMediaStream) {
+          this.videoEl.srcObject = this.remoteMediaStream;
+        }
         this.videoEl.muted = this.audioMuted;
-        this.videoEl.play().catch(() => {
-          this.audioMuted = true;
-          this.videoEl.muted = true;
-          this.videoEl.play().catch(() => {});
-          this.onEvent('session-updated', this.getState());
-        });
+        if (this.videoEl.paused) {
+          this.videoEl.play().catch(() => {
+            this.audioMuted = true;
+            this.videoEl.muted = true;
+            this.videoEl.play().catch(() => {});
+            this.onEvent('session-updated', this.getState());
+          });
+        }
       };
 
       this.pc.ondatachannel = (event) => {
@@ -346,32 +392,7 @@
             if (typeof msgEvent.data !== 'string') return;
             let msg;
             try { msg = JSON.parse(msgEvent.data); } catch { return; }
-            if (msg.type === 'screens-list') {
-              this.remoteScreens = Array.isArray(msg.screens) ? msg.screens : [];
-              this.activeScreenId = msg.activeScreenId || '';
-              this.onEvent('screens-updated', {
-                screens: this.remoteScreens,
-                activeScreenId: this.activeScreenId,
-              });
-            } else if (msg.type === 'resolutions-list') {
-              this.remoteResolutions = Array.isArray(msg.modes) ? msg.modes : [];
-              this.remoteCurrentResolution = msg.current || null;
-              this.remoteHasOriginalRes = Boolean(msg.hasOriginal);
-              this.onEvent('resolutions-updated', {
-                modes: this.remoteResolutions,
-                current: this.remoteCurrentResolution,
-                hasOriginal: this.remoteHasOriginalRes,
-              });
-            } else if (msg.type === 'audio-status') {
-              this.remoteHasAudio = Boolean(msg.hasAudio);
-              this.onEvent('session-updated', this.getState());
-            } else if (msg.type === 'clipboard-data' && typeof msg.text === 'string') {
-              this.lastLocalClipboard = msg.text;
-              if (this.autoSyncClipboard) {
-                window.remoteDesk.writeLocalClipboard(msg.text).catch(() => {});
-              }
-              this.onEvent('clipboard-received', msg.text);
-            }
+            this._handleControlMessage(msg);
           };
           return;
         }
@@ -399,14 +420,47 @@
 
       this.pc.onconnectionstatechange = () => {
         const state = this.pc?.connectionState;
-        if (state === 'failed' || state === 'closed') {
-          if (this.sessionId) {
-            this.disconnect(`WebRTC connection ${state}`);
-          }
+        if (state === 'connected' && this.videoEl.videoWidth > 0) {
+          this.usingFallback = false;
+          this.videoEl.classList.remove('hidden');
+          this.fallbackImgEl?.classList.add('hidden');
+        }
+        if (state === 'closed' && this.sessionId) {
+          this.disconnect('WebRTC connection closed');
         }
       };
 
       this._startStatsPolling();
+    }
+
+    _handleControlMessage(msg) {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'screens-list') {
+        this.remoteScreens = Array.isArray(msg.screens) ? msg.screens : [];
+        this.activeScreenId = msg.activeScreenId || '';
+        this.onEvent('screens-updated', {
+          screens: this.remoteScreens,
+          activeScreenId: this.activeScreenId,
+        });
+      } else if (msg.type === 'resolutions-list') {
+        this.remoteResolutions = Array.isArray(msg.modes) ? msg.modes : [];
+        this.remoteCurrentResolution = msg.current || null;
+        this.remoteHasOriginalRes = Boolean(msg.hasOriginal);
+        this.onEvent('resolutions-updated', {
+          modes: this.remoteResolutions,
+          current: this.remoteCurrentResolution,
+          hasOriginal: this.remoteHasOriginalRes,
+        });
+      } else if (msg.type === 'audio-status') {
+        this.remoteHasAudio = Boolean(msg.hasAudio);
+        this.onEvent('session-updated', this.getState());
+      } else if (msg.type === 'clipboard-data' && typeof msg.text === 'string') {
+        this.lastLocalClipboard = msg.text;
+        if (this.autoSyncClipboard) {
+          window.remoteDesk.writeLocalClipboard(msg.text).catch(() => {});
+        }
+        this.onEvent('clipboard-received', msg.text);
+      }
     }
 
     _startStatsPolling() {
@@ -453,26 +507,38 @@
 
     _sendControl(payload) {
       if (!this.canSendInput()) return;
-      try {
-        this.dataChannel.send(JSON.stringify(payload));
-      } catch {
-        // ignore if channel closed mid-send
+      if (this.dataChannel && this.dataChannel.readyState === 'open') {
+        try {
+          this.dataChannel.send(JSON.stringify(payload));
+          return;
+        } catch {
+          // fall through to socket relay
+        }
+      }
+      if (this.sessionId && this.socket?.connected) {
+        this.socket.emit('webrtc:fallback-control', {
+          sessionId: this.sessionId,
+          payload,
+        });
       }
     }
 
     _coordsFromEvent(event) {
-      const rect = this.videoEl.getBoundingClientRect();
+      const targetEl = this.usingFallback && this.fallbackImgEl ? this.fallbackImgEl : this.videoEl;
+      const rect = targetEl.getBoundingClientRect();
+      const vw = this.usingFallback ? this.fallbackWidth : this.videoEl.videoWidth;
+      const vh = this.usingFallback ? this.fallbackHeight : this.videoEl.videoHeight;
       return global.RemoteDeskMath.computeVideoNormalizedCoords(
         event.clientX,
         event.clientY,
         rect,
-        this.videoEl.videoWidth,
-        this.videoEl.videoHeight
+        vw,
+        vh
       );
     }
 
     _bindInputListeners() {
-      this.videoEl.addEventListener('mousemove', (e) => {
+      this.viewportEl.addEventListener('mousemove', (e) => {
         if (!this.canSendInput()) return;
         const now = performance.now();
         if (now - this.lastMoveSentAt < 16) return; // ~60 Hz throttle
@@ -482,7 +548,7 @@
         this._sendControl({ type: 'mousemove', x: pt.x, y: pt.y });
       });
 
-      this.videoEl.addEventListener('mousedown', (e) => {
+      this.viewportEl.addEventListener('mousedown', (e) => {
         this.viewportEl.focus();
         if (!this.canSendInput()) return;
         const pt = this._coordsFromEvent(e);
@@ -491,7 +557,7 @@
         this._sendControl({ type: 'mousedown', button: e.button, x: pt.x, y: pt.y });
       });
 
-      this.videoEl.addEventListener('mouseup', (e) => {
+      this.viewportEl.addEventListener('mouseup', (e) => {
         if (!this.canSendInput()) return;
         const pt = this._coordsFromEvent(e);
         if (!pt) return;
@@ -499,11 +565,11 @@
         this._sendControl({ type: 'mouseup', button: e.button, x: pt.x, y: pt.y });
       });
 
-      this.videoEl.addEventListener('contextmenu', (e) => {
+      this.viewportEl.addEventListener('contextmenu', (e) => {
         if (this.canSendInput()) e.preventDefault();
       });
 
-      this.videoEl.addEventListener('wheel', (e) => {
+      this.viewportEl.addEventListener('wheel', (e) => {
         if (!this.canSendInput()) return;
         const pt = this._coordsFromEvent(e);
         if (!pt) return;
@@ -578,7 +644,15 @@
       this.remoteHasOriginalRes = false;
       this.remoteHasAudio = false;
       this.audioMuted = true;
+      this.usingFallback = false;
+      this.fallbackFrameCount = 0;
+      this.remoteMediaStream = null;
       this.videoEl.muted = true;
+      this.videoEl.classList.remove('hidden');
+      if (this.fallbackImgEl) {
+        this.fallbackImgEl.removeAttribute('src');
+        this.fallbackImgEl.classList.add('hidden');
+      }
 
       if (this.fileTransfer) {
         this.fileTransfer.close();

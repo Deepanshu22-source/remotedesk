@@ -83,6 +83,11 @@
   let socket = null;
   let pc = null;
   let pendingIceCandidates = [];
+  let remoteMediaStream = null;
+  let usingFallback = false;
+  let fallbackWidth = 1280;
+  let fallbackHeight = 720;
+  let fallbackFrameCount = 0;
   let dataChannel = null;
   let fileChannel = null;
   let sessionId = null;
@@ -137,17 +142,22 @@
       sessionId &&
       allowControl &&
       !hostPaused &&
-      dataChannel &&
-      dataChannel.readyState === 'open'
+      ((dataChannel && dataChannel.readyState === 'open') || Boolean(socket && socket.connected))
     );
   }
 
   function sendControl(payload) {
     if (!canSendInput()) return;
-    try {
-      dataChannel.send(JSON.stringify(payload));
-    } catch {
-      // ignore closed channel
+    if (dataChannel && dataChannel.readyState === 'open') {
+      try {
+        dataChannel.send(JSON.stringify(payload));
+        return;
+      } catch {
+        // fall through to socket relay
+      }
+    }
+    if (sessionId && socket?.connected) {
+      socket.emit('webrtc:fallback-control', { sessionId, payload });
     }
   }
 
@@ -235,8 +245,8 @@
     const viewport = $('videoViewport');
     const vw = viewport.clientWidth;
     const vh = viewport.clientHeight;
-    const vidW = videoEl.videoWidth;
-    const vidH = videoEl.videoHeight;
+    const vidW = usingFallback ? fallbackWidth : videoEl.videoWidth;
+    const vidH = usingFallback ? fallbackHeight : videoEl.videoHeight;
     if (!vw || !vh) return null;
     if (!vidW || !vidH) return { left: 0, top: 0, width: vw, height: vh };
 
@@ -340,6 +350,7 @@
 
   function updateStageUI() {
     const active = Boolean(sessionId);
+    document.body.classList.toggle('in-session', active);
     $('connectScreen').classList.toggle('hidden', active);
     $('remoteStage').classList.toggle('hidden', !active);
 
@@ -588,7 +599,11 @@
             rtt = Math.round(stat.currentRoundTripTime * 1000);
           }
         });
-        $('stageStats').textContent = `${fps != null ? `${fps} FPS` : '— FPS'} · ${rtt != null ? `${rtt} ms` : '— ms'}`;
+        const relayFps = fallbackFrameCount;
+        fallbackFrameCount = 0;
+        const fpsLabel = fps != null ? `${fps} FPS` : (usingFallback ? `${relayFps} FPS` : '— FPS');
+        const netLabel = rtt != null ? `${rtt} ms` : (usingFallback ? 'Relay' : '— ms');
+        $('stageStats').textContent = `${fpsLabel} · ${netLabel}`;
       } catch {
         // ignore
       }
@@ -608,24 +623,55 @@
     document.querySelectorAll('.key-btn.mod').forEach((btn) => btn.classList.remove('active'));
   }
 
+  function handleControlMessage(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'screens-list') {
+      remoteScreens = Array.isArray(msg.screens) ? msg.screens : [];
+      activeScreenId = msg.activeScreenId || '';
+      renderScreenSelect();
+    } else if (msg.type === 'resolutions-list') {
+      remoteResolutions = Array.isArray(msg.modes) ? msg.modes : [];
+      remoteCurrentRes = msg.current || null;
+      remoteHasOriginalRes = Boolean(msg.hasOriginal);
+      renderResSelect();
+    } else if (msg.type === 'audio-status') {
+      remoteHasAudio = Boolean(msg.hasAudio);
+      updateStageUI();
+    } else if (msg.type === 'clipboard-data' && typeof msg.text === 'string') {
+      $('clipInput').value = msg.text;
+    }
+  }
+
   function setupPeerConnection() {
     pc = new RTCPeerConnection({ iceServers: sessionIceServers || getIceServers() });
+    remoteMediaStream = new MediaStream();
 
     pc.ontrack = (event) => {
       const videoEl = $('remoteVideo');
-      videoEl.srcObject = event.streams[0] || new MediaStream([event.track]);
+      if (!remoteMediaStream.getTracks().includes(event.track)) {
+        remoteMediaStream.addTrack(event.track);
+      }
       if (event.track.kind === 'audio') {
         remoteHasAudio = true;
         updateStageUI();
       }
+      videoEl.defaultMuted = true;
       videoEl.muted = audioMuted;
-      const playPromise = videoEl.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.then(() => {
-          $('tapToPlayBtn').classList.add('hidden');
-        }).catch(() => {
-          $('tapToPlayBtn').classList.remove('hidden');
-        });
+      videoEl.playsInline = true;
+      if (videoEl.srcObject !== remoteMediaStream) {
+        videoEl.srcObject = remoteMediaStream;
+      }
+      if (videoEl.paused) {
+        const playPromise = videoEl.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.then(() => {
+            $('tapToPlayBtn').classList.add('hidden');
+          }).catch(() => {
+            if (!usingFallback) {
+              $('tapToPlayBtn').classList.remove('hidden');
+            }
+          });
+        }
       }
     };
 
@@ -636,21 +682,7 @@
           if (typeof msgEvent.data !== 'string') return;
           let msg;
           try { msg = JSON.parse(msgEvent.data); } catch { return; }
-          if (msg.type === 'screens-list') {
-            remoteScreens = Array.isArray(msg.screens) ? msg.screens : [];
-            activeScreenId = msg.activeScreenId || '';
-            renderScreenSelect();
-          } else if (msg.type === 'resolutions-list') {
-            remoteResolutions = Array.isArray(msg.modes) ? msg.modes : [];
-            remoteCurrentRes = msg.current || null;
-            remoteHasOriginalRes = Boolean(msg.hasOriginal);
-            renderResSelect();
-          } else if (msg.type === 'audio-status') {
-            remoteHasAudio = Boolean(msg.hasAudio);
-            updateStageUI();
-          } else if (msg.type === 'clipboard-data' && typeof msg.text === 'string') {
-            $('clipInput').value = msg.text;
-          }
+          handleControlMessage(msg);
         };
         return;
       }
@@ -674,8 +706,16 @@
 
     pc.onconnectionstatechange = () => {
       const st = pc?.connectionState;
-      if (st === 'failed' || st === 'closed') {
-        if (sessionId) disconnect(`Connection ${st}`);
+      if (st === 'connected') {
+        const vid = $('remoteVideo');
+        if (vid.videoWidth > 0 && !vid.paused) {
+          usingFallback = false;
+          vid.classList.remove('hidden');
+          $('fallbackCanvasImg')?.classList.add('hidden');
+          $('tapToPlayBtn').classList.add('hidden');
+        }
+      } else if (st === 'closed') {
+        if (sessionId) disconnect('Connection closed');
       }
     };
 
@@ -703,6 +743,9 @@
     hostPaused = false;
     remoteHasAudio = false;
     audioMuted = true;
+    usingFallback = false;
+    fallbackFrameCount = 0;
+    remoteMediaStream = null;
     remoteScreens = [];
     activeScreenId = '';
     remoteResolutions = [];
@@ -736,6 +779,12 @@
     }
     $('remoteVideo').srcObject = null;
     $('remoteVideo').muted = true;
+    $('remoteVideo').classList.remove('hidden');
+    const fbImg = $('fallbackCanvasImg');
+    if (fbImg) {
+      fbImg.removeAttribute('src');
+      fbImg.classList.add('hidden');
+    }
     $('tapToPlayBtn').classList.add('hidden');
     $('textBar').classList.add('hidden');
     $('clipDrawer').classList.add('hidden');
@@ -793,7 +842,8 @@
       hostName = data.peerName || 'Host';
       hostPlatform = data.hostPlatform || 'unknown';
       sessionIceServers = mergeIceServers(getIceServers(), data.iceServers);
-      const isBrowserMac = /mac/i.test(navigator.platform || '');
+      const ua = navigator.userAgent || '';
+      const isBrowserMac = /mac/i.test(navigator.platform || '') && !(/iPad|iPhone|iPod/i.test(ua) || (navigator.maxTouchPoints > 1));
       swapCtrlMeta = hostPlatform !== 'unknown' && isBrowserMac !== (hostPlatform === 'darwin');
       allowControl = Boolean(data.allowControl);
       hostPaused = false;
@@ -843,6 +893,41 @@
       }
     });
 
+    socket.on('webrtc:fallback-frame', (data) => {
+      if (!sessionId || data?.sessionId !== sessionId || typeof data.dataUrl !== 'string') return;
+      if (socket?.connected) {
+        socket.emit('webrtc:fallback-ack', { sessionId, seq: data.seq });
+      }
+      const vid = $('remoteVideo');
+      const webrtcActive = Boolean(vid.videoWidth > 0 && !vid.paused && pc?.connectionState === 'connected');
+      if (webrtcActive) {
+        if (usingFallback) {
+          usingFallback = false;
+          vid.classList.remove('hidden');
+          $('fallbackCanvasImg')?.classList.add('hidden');
+          $('tapToPlayBtn').classList.add('hidden');
+        }
+        return;
+      }
+      usingFallback = true;
+      fallbackWidth = Number(data.width) || 1280;
+      fallbackHeight = Number(data.height) || 720;
+      fallbackFrameCount += 1;
+      const fbImg = $('fallbackCanvasImg');
+      if (fbImg) {
+        fbImg.src = data.dataUrl;
+        fbImg.classList.remove('hidden');
+      }
+      vid.classList.add('hidden');
+      $('tapToPlayBtn').classList.add('hidden');
+      applyZoomAndCursor();
+    });
+
+    socket.on('webrtc:fallback-control', (data) => {
+      if (!sessionId || data?.sessionId !== sessionId || !data?.payload) return;
+      handleControlMessage(data.payload);
+    });
+
     socket.on('host:session-state', (data) => {
       if (!sessionId || data?.sessionId !== sessionId) return;
       if (typeof data.paused === 'boolean') hostPaused = data.paused;
@@ -877,20 +962,24 @@
 
     vp.addEventListener('pointerdown', (e) => {
       if (!sessionId) return;
-      vp.focus();
 
-      // Desktop browser mouse: direct mousedown with exact button & normalized coords.
-      if (e.pointerType === 'mouse') {
+      // Desktop browser mouse or Apple Pencil: direct mousedown with exact coords.
+      if (e.pointerType === 'mouse' || e.pointerType === 'pen') {
+        if (e.pointerType === 'mouse') vp.focus();
         const pt = clientToNormalized(e.clientX, e.clientY);
         if (!pt || !canSendInput()) return;
         e.preventDefault();
         cursorX = pt.x;
         cursorY = pt.y;
-        sendControl({ type: 'mousedown', button: e.button, x: pt.x, y: pt.y });
+        sendControl({ type: 'mousedown', button: e.button || 0, x: pt.x, y: pt.y });
         return;
       }
 
-      vp.setPointerCapture(e.pointerId);
+      try {
+        vp.setPointerCapture(e.pointerId);
+      } catch {
+        // iPadOS WebKit may throw for synthetic or cancelled touch pointers
+      }
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (activePointers.size === 1) {
@@ -943,8 +1032,8 @@
     });
 
     vp.addEventListener('pointermove', (e) => {
-      // Desktop browser mouse hover / drag.
-      if (e.pointerType === 'mouse') {
+      // Desktop browser mouse or Apple Pencil hover / drag.
+      if (e.pointerType === 'mouse' || e.pointerType === 'pen') {
         if (!canSendInput()) return;
         const pt = clientToNormalized(e.clientX, e.clientY);
         if (!pt) return;
@@ -1025,12 +1114,12 @@
     });
 
     function onPointerEnd(e) {
-      if (e.pointerType === 'mouse') {
+      if (e.pointerType === 'mouse' || e.pointerType === 'pen') {
         if (!canSendInput()) return;
         const pt = clientToNormalized(e.clientX, e.clientY);
         if (!pt) return;
         e.preventDefault();
-        sendControl({ type: 'mouseup', button: e.button, x: pt.x, y: pt.y });
+        sendControl({ type: 'mouseup', button: e.button || 0, x: pt.x, y: pt.y });
         return;
       }
 
@@ -1066,6 +1155,11 @@
 
     vp.addEventListener('pointerup', onPointerEnd);
     vp.addEventListener('pointercancel', onPointerEnd);
+    // Stop iPadOS Safari from hijacking 1-finger pan or 2-finger pinch zoom inside active session.
+    vp.addEventListener('touchstart', (e) => { if (sessionId) e.preventDefault(); }, { passive: false });
+    vp.addEventListener('touchmove', (e) => { if (sessionId) e.preventDefault(); }, { passive: false });
+    vp.addEventListener('gesturestart', (e) => { if (sessionId) e.preventDefault(); }, { passive: false });
+    vp.addEventListener('gesturechange', (e) => { if (sessionId) e.preventDefault(); }, { passive: false });
     vp.addEventListener('contextmenu', (e) => {
       if (canSendInput()) e.preventDefault();
     });
@@ -1343,11 +1437,25 @@
       updateStageUI();
     });
 
-    $('btnKeyboard').addEventListener('click', () => {
+    const openSoftKeyboard = (e) => {
+      if (e) e.preventDefault();
       $('floatingKeyTray')?.classList.toggle('hidden');
       const bridge = $('softKeyBridge');
       bridge.value = SENTINEL;
-      bridge.focus();
+      try {
+        bridge.focus({ preventScroll: true });
+      } catch {
+        bridge.focus();
+      }
+    };
+    let lastKbdTouchAt = 0;
+    $('btnKeyboard').addEventListener('touchend', (e) => {
+      lastKbdTouchAt = Date.now();
+      openSoftKeyboard(e);
+    }, { passive: false });
+    $('btnKeyboard').addEventListener('click', (e) => {
+      if (Date.now() - lastKbdTouchAt < 400) return;
+      openSoftKeyboard(e);
     });
 
     $('btnTextToggle').addEventListener('click', () => {
@@ -1406,7 +1514,18 @@
       }
     });
 
-    $('remoteVideo').addEventListener('loadedmetadata', applyZoomAndCursor);
+    const onRemoteVideoReady = () => {
+      const vid = $('remoteVideo');
+      if (vid.videoWidth > 0 && !vid.paused) {
+        usingFallback = false;
+        vid.classList.remove('hidden');
+        $('fallbackCanvasImg')?.classList.add('hidden');
+        $('tapToPlayBtn').classList.add('hidden');
+      }
+      applyZoomAndCursor();
+    };
+    $('remoteVideo').addEventListener('loadedmetadata', onRemoteVideoReady);
+    $('remoteVideo').addEventListener('playing', onRemoteVideoReady);
     window.addEventListener('resize', applyZoomAndCursor);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && sessionId) {
@@ -1422,12 +1541,20 @@
 
     $('inputDeviceId').value = formatDeviceId(idFromUrl || prefs.deviceId || '');
     const ua = navigator.userAgent || '';
-    const defaultName = /Android/i.test(ua)
-      ? 'Android Phone'
-      : /iPhone|iPad|iPod/i.test(ua)
-        ? 'iPhone / iPad'
-        : 'Web Browser';
+    const isIPad = /iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+    const isIPhone = /iPhone|iPod/i.test(ua);
+    const isAndroid = /Android/i.test(ua);
+    const defaultName = isIPad
+      ? 'iPad'
+      : isIPhone
+        ? 'iPhone'
+        : isAndroid
+          ? 'Android Phone'
+          : 'Web Browser';
     $('inputName').value = prefs.name || defaultName;
+    if (isIPad || isIPhone || isAndroid) {
+      $('mobileHostHint')?.classList.remove('hidden');
+    }
     $('cfgStun').value = prefs.stun || 'stun:stun.l.google.com:19302';
     $('cfgTurn').value = prefs.turn || '';
     $('cfgTurnUser').value = prefs.turnUser || '';

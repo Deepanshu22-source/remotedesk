@@ -480,4 +480,64 @@ describe('RemoteDesk signaling server', () => {
       controller.disconnect();
     }
   });
+
+  it('relays fallback video frames, acks, and control payloads only between paired session peers', async () => {
+    const host = await connectClient(baseUrl);
+    const controller = await connectClient(baseUrl);
+    const outsider = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '445566',
+        hostName: 'Relay Fallback Host',
+      });
+      const incomingP = waitForEvent(host, 'host:incoming-request');
+      await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        pin: '445566',
+        controllerName: 'iPad Safari',
+      });
+      const incoming = await incomingP;
+
+      const hostApprovedP = waitForEvent(host, 'session:approved');
+      await emitAck(host, 'host:respond-request', {
+        requestId: incoming.requestId,
+        accepted: true,
+        allowControl: true,
+      });
+      const { sessionId } = await hostApprovedP;
+
+      const frameP = waitForEvent(controller, 'webrtc:fallback-frame');
+      host.emit('webrtc:fallback-frame', {
+        sessionId,
+        seq: 1,
+        width: 1280,
+        height: 720,
+        dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+      });
+      const frame = await frameP;
+      assert.equal(frame.seq, 1);
+      assert.equal(frame.width, 1280);
+
+      const ackP = waitForEvent(host, 'webrtc:fallback-ack');
+      controller.emit('webrtc:fallback-ack', { sessionId, seq: 1 });
+      const ack = await ackP;
+      assert.equal(ack.seq, 1);
+
+      let outsiderDelivered = false;
+      host.once('webrtc:fallback-control', (d) => {
+        if (d?.payload?.type === 'evil') outsiderDelivered = true;
+      });
+      outsider.emit('webrtc:fallback-control', { sessionId, payload: { type: 'evil' } });
+
+      const ctrlP = waitForEvent(host, 'webrtc:fallback-control');
+      controller.emit('webrtc:fallback-control', { sessionId, payload: { type: 'click', button: 0, x: 0.5, y: 0.5 } });
+      const ctrl = await ctrlP;
+      assert.equal(ctrl.payload.type, 'click');
+      assert.equal(outsiderDelivered, false);
+    } finally {
+      host.disconnect();
+      controller.disconnect();
+      outsider.disconnect();
+    }
+  });
 });
