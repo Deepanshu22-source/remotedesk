@@ -236,6 +236,35 @@ html, body {
   text-align: center;
 }
 
+.download-card {
+  gap: 14px;
+}
+
+.download-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.download-btn {
+  text-decoration: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.download-alt-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dot-sep {
+  color: var(--muted);
+}
+
 /* Buttons */
 .btn {
   border: 1px solid transparent;

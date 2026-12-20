@@ -1,3 +1,3 @@
 {
-  "defaultSignalingUrl": "http://localhost:4000"
+  "defaultSignalingUrl": "https://remotedesk-signal-server.onrender.com"
 }

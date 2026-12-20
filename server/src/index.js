@@ -101,6 +101,29 @@ function createSignalingServer(options = {}) {
 
   const desktopRendererDir = path.join(__dirname, '..', '..', 'app', 'src', 'renderer');
   const hasDesktopPreview = fs.existsSync(desktopRendererDir);
+  const repoReleasesUrl =
+    process.env.PUBLIC_RELEASES_URL || 'https://github.com/Deepanshu22-source/remotedesk/releases/latest';
+  const defaultMacDownloadUrl =
+    process.env.PUBLIC_DOWNLOAD_MAC_URL ||
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Mac.dmg';
+  const defaultWinDownloadUrl =
+    process.env.PUBLIC_DOWNLOAD_WIN_URL ||
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Setup.exe';
+  const localDmgPath = path.join(__dirname, '..', '..', 'app', 'dist', 'RemoteDesk-1.0.0-arm64.dmg');
+  const localExePath = path.join(__dirname, '..', '..', 'app', 'dist', 'RemoteDesk Setup 1.0.0.exe');
+  const hasLocalDmg = fs.existsSync(localDmgPath);
+  const hasLocalExe = fs.existsSync(localExePath);
+
+  if (hasLocalDmg) {
+    app.get('/downloads/mac', (_req, res) => {
+      res.download(localDmgPath, 'RemoteDesk-Mac.dmg');
+    });
+  }
+  if (hasLocalExe) {
+    app.get('/downloads/win', (_req, res) => {
+      res.download(localExePath, 'RemoteDesk-Windows-Setup.exe');
+    });
+  }
 
   app.get('/api/info', (_req, res) => {
     res.json({
@@ -109,6 +132,11 @@ function createSignalingServer(options = {}) {
       lanAddresses: getLanAddresses(),
       turnProvider: getTurnProviderName(options.iceEnv || process.env),
       desktopPreview: hasDesktopPreview,
+      downloads: {
+        macUrl: hasLocalDmg ? '/downloads/mac' : defaultMacDownloadUrl,
+        winUrl: hasLocalExe ? '/downloads/win' : defaultWinDownloadUrl,
+        releasesUrl: repoReleasesUrl,
+      },
     });
   });
 

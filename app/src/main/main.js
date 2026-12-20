@@ -183,7 +183,16 @@ function readSettings() {
   try {
     const raw = fs.readFileSync(getSettingsPath(), 'utf8');
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    if (process.env.REMOTE_DESK_SIGNALING_URL) {
+      merged.signalingUrl = process.env.REMOTE_DESK_SIGNALING_URL;
+    } else if (
+      merged.signalingUrl === 'http://localhost:4000' &&
+      DEFAULT_SETTINGS.signalingUrl !== 'http://localhost:4000'
+    ) {
+      merged.signalingUrl = DEFAULT_SETTINGS.signalingUrl;
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

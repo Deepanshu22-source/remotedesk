@@ -1434,16 +1434,48 @@
     $('cfgTurnPass').value = prefs.turnPass || '';
 
     const desktopLink = $('desktopPreviewLink');
-    if (desktopLink) {
-      fetch('/api/info')
-        .then((res) => (res.ok ? res.json() : null))
-        .then((info) => {
-          if (info && info.desktopPreview) {
-            desktopLink.classList.remove('hidden');
-          }
-        })
-        .catch(() => {});
+    const isWindowsVisitor = /Win/i.test(ua);
+    const btnPrimaryDl = $('btnDownloadPrimary');
+    const linkAltDl = $('linkDownloadAlt');
+    const linkAllRel = $('linkAllReleases');
+
+    function applyDownloadLinks(downloads) {
+      if (!btnPrimaryDl || !linkAltDl || !downloads) return;
+      if (isWindowsVisitor) {
+        btnPrimaryDl.href = downloads.winUrl;
+        btnPrimaryDl.textContent = 'Download for Windows (.exe)';
+        linkAltDl.href = downloads.macUrl;
+        linkAltDl.textContent = 'Also available for macOS (.dmg)';
+      } else {
+        btnPrimaryDl.href = downloads.macUrl;
+        btnPrimaryDl.textContent = 'Download for macOS (.dmg)';
+        linkAltDl.href = downloads.winUrl;
+        linkAltDl.textContent = 'Also available for Windows (.exe)';
+      }
+      if (linkAllRel && downloads.releasesUrl) {
+        linkAllRel.href = downloads.releasesUrl;
+      }
     }
+
+    if (btnPrimaryDl && linkAltDl) {
+      applyDownloadLinks({
+        macUrl: btnPrimaryDl.href,
+        winUrl: linkAltDl.href,
+        releasesUrl: linkAllRel?.href || '',
+      });
+    }
+
+    fetch('/api/info')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((info) => {
+        if (desktopLink && info && info.desktopPreview) {
+          desktopLink.classList.remove('hidden');
+        }
+        if (info && info.downloads) {
+          applyDownloadLinks(info.downloads);
+        }
+      })
+      .catch(() => {});
 
     bindUI();
     bindTouchGestures();
