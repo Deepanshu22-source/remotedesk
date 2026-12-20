@@ -1,0 +1,98 @@
+name: Build RemoteDesk Installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      default_signaling_url:
+        description: "Optional cloud signaling URL to bake into installers (e.g. https://remotedesk.example.com)"
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test signaling server
+        working-directory: server
+        run: |
+          npm ci
+          npm test
+      - name: Test app unit suites
+        working-directory: app
+        run: |
+          npm ci
+          npm test
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            script: dist:mac
+            artifact_name: RemoteDesk-macOS-dmg
+            artifact_path: app/dist/*.dmg
+          - os: windows-latest
+            script: dist:win
+            artifact_name: RemoteDesk-Windows-exe
+            artifact_path: app/dist/*.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+      - name: Bake default signaling URL (if provided)
+        if: ${{ inputs.default_signaling_url != '' }}
+        working-directory: app
+        run: npm run set-server -- "${{ inputs.default_signaling_url }}"
+      - name: Generate icons
+        working-directory: app
+        run: npm run icons
+      - name: Build macOS CoreGraphics display helper
+        if: runner.os == 'macOS'
+        working-directory: app
+        run: npm run build:mac-helper
+      - name: Package installer (signed when secrets are configured)
+        working-directory: app
+        shell: bash
+        env:
+          MAC_CSC_LINK: ${{ secrets.CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ] && [ -n "$MAC_CSC_LINK" ]; then
+            export CSC_LINK="$MAC_CSC_LINK"
+            export CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            export CSC_IDENTITY_AUTO_DISCOVERY="true"
+            npx electron-builder --mac
+          elif [ "${{ runner.os }}" = "Windows" ] && [ -n "$WIN_CSC_LINK" ]; then
+            export CSC_LINK="$WIN_CSC_LINK"
+            export CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD"
+            export CSC_IDENTITY_AUTO_DISCOVERY="true"
+            npx electron-builder --win --x64
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY="false"
+            npm run ${{ matrix.script }}
+          fi
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: error

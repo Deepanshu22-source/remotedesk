@@ -1,0 +1,1423 @@
+(function initMobileController() {
+  const $ = (id) => document.getElementById(id);
+  const SENTINEL = '\u200B';
+  const STORAGE_KEY = 'remotedesk.mobile.prefs.v1';
+
+  const CHAR_TO_KEY_TAP = {
+    '-': { code: 'Minus', shift: false },
+    '_': { code: 'Minus', shift: true },
+    '=': { code: 'Equal', shift: false },
+    '+': { code: 'Equal', shift: true },
+    '[': { code: 'BracketLeft', shift: false },
+    '{': { code: 'BracketLeft', shift: true },
+    ']': { code: 'BracketRight', shift: false },
+    '}': { code: 'BracketRight', shift: true },
+    '\\': { code: 'Backslash', shift: false },
+    '|': { code: 'Backslash', shift: true },
+    ';': { code: 'Semicolon', shift: false },
+    ':': { code: 'Semicolon', shift: true },
+    "'": { code: 'Quote', shift: false },
+    '"': { code: 'Quote', shift: true },
+    '`': { code: 'Backquote', shift: false },
+    '~': { code: 'Backquote', shift: true },
+    ',': { code: 'Comma', shift: false },
+    '<': { code: 'Comma', shift: true },
+    '.': { code: 'Period', shift: false },
+    '>': { code: 'Period', shift: true },
+    '/': { code: 'Slash', shift: false },
+    '?': { code: 'Slash', shift: true },
+    ' ': { code: 'Space', shift: false },
+  };
+  const SHIFTED_DIGITS = {
+    '!': 'Digit1', '@': 'Digit2', '#': 'Digit3', '$': 'Digit4', '%': 'Digit5',
+    '^': 'Digit6', '&': 'Digit7', '*': 'Digit8', '(': 'Digit9', ')': 'Digit0',
+  };
+
+  function charToKeyTap(char) {
+    if (typeof char !== 'string' || char.length !== 1) return null;
+    if (char >= 'a' && char <= 'z') return { code: `Key${char.toUpperCase()}`, shift: false };
+    if (char >= 'A' && char <= 'Z') return { code: `Key${char}`, shift: true };
+    if (char >= '0' && char <= '9') return { code: `Digit${char}`, shift: false };
+    if (SHIFTED_DIGITS[char]) return { code: SHIFTED_DIGITS[char], shift: true };
+    return CHAR_TO_KEY_TAP[char] || null;
+  }
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  function formatDeviceId(raw) {
+    const digits = String(raw || '').replace(/\D/g, '').slice(0, 9);
+    if (digits.length <= 3) return digits;
+    if (digits.length <= 6) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+    return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
+  }
+
+  function loadPrefs() {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    } catch {
+      return {};
+    }
+  }
+
+  function savePrefs() {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          name: $('inputName').value.trim(),
+          deviceId: $('inputDeviceId').value.trim(),
+          stun: $('cfgStun').value.trim(),
+          turn: $('cfgTurn').value.trim(),
+          turnUser: $('cfgTurnUser').value.trim(),
+          turnPass: $('cfgTurnPass').value,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  // State
+  let socket = null;
+  let pc = null;
+  let dataChannel = null;
+  let fileChannel = null;
+  let sessionId = null;
+  let hostName = 'Host';
+  let hostPlatform = 'unknown';
+  let swapCtrlMeta = false;
+  let sessionIceServers = null;
+  let allowControl = false;
+  let hostPaused = false;
+  let awaitingApproval = false;
+  let remoteHasAudio = false;
+  let audioMuted = true;
+  let remoteScreens = [];
+  let activeScreenId = '';
+  let remoteResolutions = [];
+  let remoteCurrentRes = null;
+  let remoteHasOriginalRes = false;
+  let wakeLock = null;
+  let statsTimer = null;
+  let lastFrames = 0;
+  let lastStatsAt = 0;
+  const heldPhysicalKeys = new Set();
+  const MAX_BROWSER_RX_BYTES = 250 * 1024 * 1024;
+  const CHUNK_SIZE = 16 * 1024;
+  let browserRx = null;
+  let fileSendQueue = [];
+  let fileSending = false;
+  const receivedObjectUrls = [];
+
+  // Touch & zoom state
+  let inputMode = 'trackpad'; // 'trackpad' | 'direct'
+  let dragLock = false;
+  let cursorX = 0.5;
+  let cursorY = 0.5;
+  let zoomScale = 1.0;
+  let panX = 0;
+  let panY = 0;
+  let lastMoveSentAt = 0;
+  let lastTapAt = 0;
+  let longPressTimer = null;
+  let touchDragging = false;
+  const stickyMods = new Set();
+
+  const activePointers = new Map();
+  let singleStart = null;
+  let lastPinch = null;
+  let pinchMoved = false;
+  let twoFingerStartAt = 0;
+
+  function canSendInput() {
+    return Boolean(
+      sessionId &&
+      allowControl &&
+      !hostPaused &&
+      dataChannel &&
+      dataChannel.readyState === 'open'
+    );
+  }
+
+  function sendControl(payload) {
+    if (!canSendInput()) return;
+    try {
+      dataChannel.send(JSON.stringify(payload));
+    } catch {
+      // ignore closed channel
+    }
+  }
+
+  function mergeIceServers(localServers, serverServers) {
+    const out = [];
+    const seen = new Set();
+    const all = [...(Array.isArray(serverServers) ? serverServers : []), ...(Array.isArray(localServers) ? localServers : [])];
+    for (const s of all) {
+      if (!s || !s.urls) continue;
+      const key = `${Array.isArray(s.urls) ? s.urls.join(',') : s.urls}|${s.username || ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(s);
+    }
+    return out.length > 0 ? out : [{ urls: 'stun:stun.l.google.com:19302' }];
+  }
+
+  function renderHostCombos() {
+    const group = $('hostComboGroup');
+    if (!group) return;
+    if (hostPlatform === 'win32') {
+      group.innerHTML = [
+        '<button type="button" class="key-btn combo" data-combo="MetaLeft">⊞ Win</button>',
+        '<button type="button" class="key-btn combo" data-combo="AltLeft+Tab">Alt+Tab</button>',
+        '<button type="button" class="key-btn combo" data-combo="ControlLeft+ShiftLeft+Escape">Task Mgr</button>',
+        '<button type="button" class="key-btn combo" data-combo="ControlLeft+KeyC">Ctrl+C</button>',
+        '<button type="button" class="key-btn combo" data-combo="ControlLeft+KeyV">Ctrl+V</button>',
+        '<button type="button" class="key-btn combo" data-combo="ControlLeft+KeyZ">Ctrl+Z</button>',
+        '<button type="button" class="key-btn combo" data-combo="AltLeft+F4">Alt+F4</button>',
+      ].join('');
+    } else {
+      group.innerHTML = [
+        '<button type="button" class="key-btn combo" data-combo="MetaLeft+Space">⌘Space</button>',
+        '<button type="button" class="key-btn combo" data-combo="MetaLeft+Tab">⌘Tab</button>',
+        '<button type="button" class="key-btn combo" data-combo="MetaLeft+KeyC">⌘C</button>',
+        '<button type="button" class="key-btn combo" data-combo="MetaLeft+KeyV">⌘V</button>',
+        '<button type="button" class="key-btn combo" data-combo="MetaLeft+KeyZ">⌘Z</button>',
+        '<button type="button" class="key-btn combo" data-combo="MetaLeft+KeyW">⌘W</button>',
+      ].join('');
+    }
+  }
+
+  function releasePhysicalKeys() {
+    if (!dataChannel || dataChannel.readyState !== 'open') {
+      heldPhysicalKeys.clear();
+      return;
+    }
+    for (const code of heldPhysicalKeys) {
+      try {
+        dataChannel.send(JSON.stringify({ type: 'keyup', code, swapCtrlMeta }));
+      } catch {
+        // noop
+      }
+    }
+    heldPhysicalKeys.clear();
+  }
+
+  function getIceServers() {
+    const stun = $('cfgStun').value.trim() || 'stun:stun.l.google.com:19302';
+    const servers = [{ urls: stun }];
+    const turnUrl = $('cfgTurn').value.trim();
+    if (turnUrl) {
+      const entry = { urls: turnUrl };
+      const u = $('cfgTurnUser').value.trim();
+      const p = $('cfgTurnPass').value;
+      if (u) entry.username = u;
+      if (p) entry.credential = p;
+      servers.push(entry);
+    }
+    return servers;
+  }
+
+  // Computes rendered video rect inside the unzoomed viewport (object-fit: contain).
+  function getVideoContentRect() {
+    const videoEl = $('remoteVideo');
+    const viewport = $('videoViewport');
+    const vw = viewport.clientWidth;
+    const vh = viewport.clientHeight;
+    const vidW = videoEl.videoWidth;
+    const vidH = videoEl.videoHeight;
+    if (!vw || !vh) return null;
+    if (!vidW || !vidH) return { left: 0, top: 0, width: vw, height: vh };
+
+    const containerAspect = vw / vh;
+    const videoAspect = vidW / vidH;
+    let rw = vw;
+    let rh = vh;
+    let ox = 0;
+    let oy = 0;
+    if (videoAspect > containerAspect) {
+      rh = vw / videoAspect;
+      oy = (vh - rh) / 2;
+    } else {
+      rw = vh * videoAspect;
+      ox = (vw - rw) / 2;
+    }
+    return { left: ox, top: oy, width: rw, height: rh };
+  }
+
+  function clientToNormalized(clientX, clientY) {
+    const viewport = $('videoViewport');
+    const vpRect = viewport.getBoundingClientRect();
+    const content = getVideoContentRect();
+    if (!content) return null;
+
+    // Undo CSS transform translate(panX, panY) scale(zoomScale)
+    const unzoomedX = (clientX - vpRect.left - panX) / zoomScale;
+    const unzoomedY = (clientY - vpRect.top - panY) / zoomScale;
+
+    const lx = unzoomedX - content.left;
+    const ly = unzoomedY - content.top;
+    if (lx < 0 || lx > content.width || ly < 0 || ly > content.height) {
+      return null;
+    }
+    return {
+      x: clamp(lx / content.width, 0, 1),
+      y: clamp(ly / content.height, 0, 1),
+    };
+  }
+
+  function clampPan() {
+    const vp = $('videoViewport');
+    const vw = vp.clientWidth;
+    const vh = vp.clientHeight;
+    const minX = vw - vw * zoomScale;
+    const minY = vh - vh * zoomScale;
+    panX = clamp(panX, Math.min(0, minX), 0);
+    panY = clamp(panY, Math.min(0, minY), 0);
+  }
+
+  function applyZoomAndCursor() {
+    clampPan();
+    $('zoomLayer').style.transform = `translate(${panX}px, ${panY}px) scale(${zoomScale})`;
+    $('btnZoomReset').textContent = `${zoomScale.toFixed(1)}×`;
+
+    const cursorEl = $('virtualCursor');
+    const showCursor = inputMode === 'trackpad' && Boolean(sessionId) && !hostPaused;
+    cursorEl.classList.toggle('hidden', !showCursor);
+    if (!showCursor) return;
+
+    const content = getVideoContentRect();
+    if (!content) return;
+    const ux = content.left + cursorX * content.width;
+    const uy = content.top + cursorY * content.height;
+    const sx = panX + ux * zoomScale;
+    const sy = panY + uy * zoomScale;
+    cursorEl.style.transform = `translate(${sx}px, ${sy}px)`;
+  }
+
+  function nudgePanForCursor() {
+    if (zoomScale <= 1.02) return;
+    const vp = $('videoViewport');
+    const vw = vp.clientWidth;
+    const vh = vp.clientHeight;
+    const content = getVideoContentRect();
+    if (!content) return;
+    const margin = 36;
+    const sx = panX + (content.left + cursorX * content.width) * zoomScale;
+    const sy = panY + (content.top + cursorY * content.height) * zoomScale;
+
+    if (sx < margin) panX += margin - sx;
+    else if (sx > vw - margin) panX -= sx - (vw - margin);
+    if (sy < margin) panY += margin - sy;
+    else if (sy > vh - margin) panY -= sy - (vh - margin);
+    clampPan();
+  }
+
+  function resetZoom() {
+    zoomScale = 1.0;
+    panX = 0;
+    panY = 0;
+    applyZoomAndCursor();
+  }
+
+  function setStatus(text, kind = '') {
+    const el = $('statusMsg');
+    el.className = `status-msg${kind ? ` ${kind}` : ''}`;
+    el.textContent = text;
+    el.classList.toggle('hidden', !text);
+  }
+
+  function updateStageUI() {
+    const active = Boolean(sessionId);
+    $('connectScreen').classList.toggle('hidden', active);
+    $('remoteStage').classList.toggle('hidden', !active);
+
+    if (!active) {
+      $('btnConnect').disabled = awaitingApproval;
+      $('btnCancel').classList.toggle('hidden', !awaitingApproval);
+      return;
+    }
+
+    $('stageHostName').textContent = hostName;
+    const badge = $('stageBadge');
+    if (hostPaused) {
+      badge.textContent = 'Paused';
+      badge.className = 'badge paused';
+    } else if (allowControl) {
+      badge.textContent = 'Control';
+      badge.className = 'badge control';
+    } else {
+      badge.textContent = 'View Only';
+      badge.className = 'badge view';
+    }
+
+    $('pausedOverlay').classList.toggle('hidden', !hostPaused);
+    $('btnSwapMods').classList.toggle('active', swapCtrlMeta);
+    const audioBtn = $('btnAudioToggle');
+    audioBtn.classList.toggle('hidden', !remoteHasAudio);
+    audioBtn.textContent = audioMuted ? '🔇 Audio Muted' : '🔊 Audio On';
+    audioBtn.classList.toggle('pulse-audio', remoteHasAudio && audioMuted);
+    audioBtn.classList.toggle('active', remoteHasAudio && !audioMuted);
+    renderScreenSelect();
+    renderResSelect();
+    $('btnModeToggle').textContent = inputMode === 'trackpad' ? 'Trackpad' : 'Direct';
+    $('btnModeToggle').classList.toggle('active', inputMode === 'trackpad');
+    $('btnDragLock').classList.toggle('warn-active', dragLock);
+    applyZoomAndCursor();
+  }
+
+  function renderScreenSelect() {
+    const sel = $('stageScreenSelect');
+    if (!sel) return;
+    if (!Array.isArray(remoteScreens) || remoteScreens.length <= 1) {
+      sel.classList.add('hidden');
+      return;
+    }
+    sel.classList.remove('hidden');
+    sel.innerHTML = '';
+    for (const s of remoteScreens) {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.name;
+      if (s.id === activeScreenId) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+
+  function renderResSelect() {
+    const sel = $('stageResSelect');
+    if (!sel) return;
+    if (!Array.isArray(remoteResolutions) || remoteResolutions.length === 0) {
+      sel.classList.add('hidden');
+      return;
+    }
+    sel.classList.remove('hidden');
+    sel.innerHTML = '';
+    for (const m of remoteResolutions) {
+      const opt = document.createElement('option');
+      opt.value = `${m.width}x${m.height}@${m.hiDpi ? 1 : 0}`;
+      opt.textContent = `${m.width}×${m.height}`;
+      if (remoteCurrentRes && remoteCurrentRes.width === m.width && remoteCurrentRes.height === m.height) {
+        opt.selected = true;
+      }
+      sel.appendChild(opt);
+    }
+    if (remoteHasOriginalRes) {
+      const rOpt = document.createElement('option');
+      rOpt.value = '__restore__';
+      rOpt.textContent = 'Restore';
+      sel.appendChild(rOpt);
+    }
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function waitFileDrain(ch) {
+    if (ch.bufferedAmount <= 1024 * 1024) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        ch.removeEventListener('bufferedamountlow', finish);
+        resolve();
+      };
+      const t = setTimeout(finish, 50);
+      ch.addEventListener('bufferedamountlow', finish, { once: true });
+    });
+  }
+
+  function enqueueBrowserFiles(fileList) {
+    if (!fileChannel || fileChannel.readyState !== 'open') {
+      $('mobileFileProgress').textContent = 'File channel not ready';
+      return;
+    }
+    for (const f of Array.from(fileList || [])) {
+      fileSendQueue.push(f);
+    }
+    drainBrowserFileQueue();
+  }
+
+  async function drainBrowserFileQueue() {
+    if (fileSending || !fileChannel || fileChannel.readyState !== 'open') return;
+    fileSending = true;
+    try {
+      while (fileSendQueue.length > 0 && fileChannel && fileChannel.readyState === 'open') {
+        const file = fileSendQueue.shift();
+        const id = (crypto.randomUUID && crypto.randomUUID()) || `mf-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        fileChannel.send(JSON.stringify({ type: 'file-start', id, name: file.name, size: file.size }));
+        let offset = 0;
+        while (offset < file.size) {
+          await waitFileDrain(fileChannel);
+          const buf = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+          fileChannel.send(buf);
+          offset += buf.byteLength;
+          const pct = file.size > 0 ? Math.round((offset / file.size) * 100) : 100;
+          $('mobileFileProgress').textContent = `Sending ${file.name} (${pct}%)`;
+        }
+        fileChannel.send(JSON.stringify({ type: 'file-end', id }));
+        $('mobileFileProgress').textContent = `Sent ${file.name}`;
+      }
+    } catch (err) {
+      $('mobileFileProgress').textContent = `Send error: ${err.message}`;
+    } finally {
+      fileSending = false;
+    }
+  }
+
+  function handleFileChannelMessage(data) {
+    if (typeof data === 'string') {
+      let msg;
+      try { msg = JSON.parse(data); } catch { return; }
+      if (msg.type === 'file-start') {
+        if ((Number(msg.size) || 0) > MAX_BROWSER_RX_BYTES) {
+          browserRx = null;
+          $('mobileFileProgress').textContent = `File too large for browser (${formatBytes(msg.size)})`;
+          return;
+        }
+        browserRx = {
+          id: msg.id,
+          name: String(msg.name || 'file'),
+          total: Number(msg.size) || 0,
+          received: 0,
+          chunks: [],
+        };
+        $('mobileFileProgress').textContent = `Receiving ${browserRx.name} (0%)`;
+        return;
+      }
+      if (msg.type === 'file-end' && browserRx && browserRx.id === msg.id) {
+        const blob = new Blob(browserRx.chunks);
+        const url = URL.createObjectURL(blob);
+        receivedObjectUrls.push(url);
+        const row = document.createElement('div');
+        row.className = 'received-file-row';
+        const span = document.createElement('span');
+        span.textContent = `${browserRx.name} (${formatBytes(browserRx.received)})`;
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = browserRx.name;
+        a.textContent = 'Save';
+        row.appendChild(span);
+        row.appendChild(a);
+        $('mobileReceivedFiles').prepend(row);
+        $('mobileFileProgress').textContent = `Received ${browserRx.name}`;
+        $('fileDrawer').classList.remove('hidden');
+        browserRx = null;
+        return;
+      }
+      if (msg.type === 'file-error') {
+        $('mobileFileProgress').textContent = msg.message || 'Transfer rejected by host';
+      }
+      return;
+    }
+
+    if (data instanceof ArrayBuffer && browserRx) {
+      if (browserRx.received + data.byteLength > MAX_BROWSER_RX_BYTES) {
+        browserRx = null;
+        $('mobileFileProgress').textContent = 'File exceeded browser limit';
+        return;
+      }
+      browserRx.chunks.push(data);
+      browserRx.received += data.byteLength;
+      const pct = browserRx.total > 0 ? Math.round((browserRx.received / browserRx.total) * 100) : 100;
+      $('mobileFileProgress').textContent = `Receiving ${browserRx.name} (${pct}%)`;
+    }
+  }
+
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      }
+    } catch {
+      // unsupported or denied
+    }
+  }
+
+  function releaseWakeLock() {
+    if (wakeLock) {
+      wakeLock.release().catch(() => {});
+      wakeLock = null;
+    }
+  }
+
+  function startStats() {
+    stopStats();
+    lastFrames = 0;
+    lastStatsAt = performance.now();
+    statsTimer = setInterval(async () => {
+      if (!pc) return;
+      try {
+        const report = await pc.getStats();
+        let fps = null;
+        let rtt = null;
+        report.forEach((stat) => {
+          if (stat.type === 'inbound-rtp' && stat.kind === 'video') {
+            const now = performance.now();
+            const frames = Number(stat.framesDecoded) || 0;
+            const dt = (now - lastStatsAt) / 1000;
+            if (dt > 0.25 && frames >= lastFrames) {
+              fps = Math.round((frames - lastFrames) / dt);
+            }
+            lastFrames = frames;
+            lastStatsAt = now;
+          }
+          if (stat.type === 'candidate-pair' && stat.state === 'succeeded' && stat.currentRoundTripTime != null) {
+            rtt = Math.round(stat.currentRoundTripTime * 1000);
+          }
+        });
+        $('stageStats').textContent = `${fps != null ? `${fps} FPS` : '— FPS'} · ${rtt != null ? `${rtt} ms` : '— ms'}`;
+      } catch {
+        // ignore
+      }
+    }, 1000);
+  }
+
+  function stopStats() {
+    if (statsTimer) {
+      clearInterval(statsTimer);
+      statsTimer = null;
+    }
+    $('stageStats').textContent = '— FPS · — ms';
+  }
+
+  function clearStickyMods() {
+    stickyMods.clear();
+    document.querySelectorAll('.key-btn.mod').forEach((btn) => btn.classList.remove('active'));
+  }
+
+  function setupPeerConnection() {
+    pc = new RTCPeerConnection({ iceServers: sessionIceServers || getIceServers() });
+
+    pc.ontrack = (event) => {
+      const videoEl = $('remoteVideo');
+      videoEl.srcObject = event.streams[0] || new MediaStream([event.track]);
+      if (event.track.kind === 'audio') {
+        remoteHasAudio = true;
+        updateStageUI();
+      }
+      videoEl.muted = audioMuted;
+      const playPromise = videoEl.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.then(() => {
+          $('tapToPlayBtn').classList.add('hidden');
+        }).catch(() => {
+          $('tapToPlayBtn').classList.remove('hidden');
+        });
+      }
+    };
+
+    pc.ondatachannel = (event) => {
+      if (event.channel.label === 'control') {
+        dataChannel = event.channel;
+        dataChannel.onmessage = (msgEvent) => {
+          if (typeof msgEvent.data !== 'string') return;
+          let msg;
+          try { msg = JSON.parse(msgEvent.data); } catch { return; }
+          if (msg.type === 'screens-list') {
+            remoteScreens = Array.isArray(msg.screens) ? msg.screens : [];
+            activeScreenId = msg.activeScreenId || '';
+            renderScreenSelect();
+          } else if (msg.type === 'resolutions-list') {
+            remoteResolutions = Array.isArray(msg.modes) ? msg.modes : [];
+            remoteCurrentRes = msg.current || null;
+            remoteHasOriginalRes = Boolean(msg.hasOriginal);
+            renderResSelect();
+          } else if (msg.type === 'audio-status') {
+            remoteHasAudio = Boolean(msg.hasAudio);
+            updateStageUI();
+          } else if (msg.type === 'clipboard-data' && typeof msg.text === 'string') {
+            $('clipInput').value = msg.text;
+          }
+        };
+        return;
+      }
+      if (event.channel.label === 'files') {
+        fileChannel = event.channel;
+        fileChannel.binaryType = 'arraybuffer';
+        try { fileChannel.bufferedAmountLowThreshold = 256 * 1024; } catch { /* noop */ }
+        fileChannel.onmessage = (msgEvent) => handleFileChannelMessage(msgEvent.data);
+      }
+    };
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate && sessionId && socket?.connected) {
+        socket.emit('webrtc:ice-candidate', {
+          sessionId,
+          candidate: event.candidate.toJSON(),
+        });
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      const st = pc?.connectionState;
+      if (st === 'failed' || st === 'closed') {
+        if (sessionId) disconnect(`Connection ${st}`);
+      }
+    };
+
+    startStats();
+    requestWakeLock();
+  }
+
+  function cleanupSession() {
+    if (dataChannel && dataChannel.readyState === 'open') {
+      try { dataChannel.send(JSON.stringify({ type: 'release-all' })); } catch { /* noop */ }
+    }
+    releasePhysicalKeys();
+    stopStats();
+    releaseWakeLock();
+    clearStickyMods();
+    clearLongPress();
+
+    sessionId = null;
+    hostPlatform = 'unknown';
+    swapCtrlMeta = false;
+    sessionIceServers = null;
+    awaitingApproval = false;
+    allowControl = false;
+    hostPaused = false;
+    remoteHasAudio = false;
+    audioMuted = true;
+    remoteScreens = [];
+    activeScreenId = '';
+    remoteResolutions = [];
+    remoteCurrentRes = null;
+    remoteHasOriginalRes = false;
+    browserRx = null;
+    fileSendQueue = [];
+    while (receivedObjectUrls.length > 0) {
+      URL.revokeObjectURL(receivedObjectUrls.pop());
+    }
+    $('mobileReceivedFiles').innerHTML = '';
+    $('mobileFileProgress').textContent = '';
+    dragLock = false;
+    touchDragging = false;
+    activePointers.clear();
+    singleStart = null;
+    lastPinch = null;
+    resetZoom();
+
+    if (fileChannel) {
+      try { fileChannel.close(); } catch { /* noop */ }
+      fileChannel = null;
+    }
+    if (dataChannel) {
+      try { dataChannel.close(); } catch { /* noop */ }
+      dataChannel = null;
+    }
+    if (pc) {
+      try { pc.close(); } catch { /* noop */ }
+      pc = null;
+    }
+    $('remoteVideo').srcObject = null;
+    $('remoteVideo').muted = true;
+    $('tapToPlayBtn').classList.add('hidden');
+    $('textBar').classList.add('hidden');
+    $('clipDrawer').classList.add('hidden');
+    $('fileDrawer').classList.add('hidden');
+    $('softKeyBridge').blur();
+  }
+
+  function disconnect(reason = 'Disconnected from phone') {
+    if (sessionId && socket?.connected) {
+      socket.emit('session:end', { reason });
+    }
+    cleanupSession();
+    setStatus(reason);
+    updateStageUI();
+  }
+
+  function connectSocket() {
+    socket = window.io({
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionDelay: 1500,
+    });
+
+    socket.on('connect', () => {
+      $('serverPill').className = 'pill online';
+      $('serverPillText').textContent = 'Online';
+    });
+
+    socket.on('disconnect', () => {
+      $('serverPill').className = 'pill offline';
+      $('serverPillText').textContent = 'Offline';
+    });
+
+    socket.on('connect_error', () => {
+      $('serverPill').className = 'pill offline';
+      $('serverPillText').textContent = 'Unreachable';
+    });
+
+    socket.on('controller:awaiting-approval', () => {
+      awaitingApproval = true;
+      setStatus('Waiting for approval on your Mac…', 'pending');
+      updateStageUI();
+    });
+
+    socket.on('controller:rejected', (data) => {
+      awaitingApproval = false;
+      setStatus(data?.reason || 'Connection declined by Mac.', 'error');
+      updateStageUI();
+    });
+
+    socket.on('session:approved', (data) => {
+      if (data?.role !== 'controller') return;
+      awaitingApproval = false;
+      sessionId = data.sessionId;
+      hostName = data.peerName || 'Host';
+      hostPlatform = data.hostPlatform || 'unknown';
+      sessionIceServers = mergeIceServers(getIceServers(), data.iceServers);
+      const isBrowserMac = /mac/i.test(navigator.platform || '');
+      swapCtrlMeta = hostPlatform !== 'unknown' && isBrowserMac !== (hostPlatform === 'darwin');
+      allowControl = Boolean(data.allowControl);
+      hostPaused = false;
+      cursorX = 0.5;
+      cursorY = 0.5;
+      renderHostCombos();
+      resetZoom();
+      setupPeerConnection();
+      updateStageUI();
+    });
+
+    socket.on('webrtc:offer', async (data) => {
+      if (!pc || data?.sessionId !== sessionId || !data?.sdp) return;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        socket.emit('webrtc:answer', {
+          sessionId,
+          sdp: pc.localDescription.toJSON(),
+        });
+      } catch (err) {
+        setStatus(`WebRTC error: ${err.message}`, 'error');
+      }
+    });
+
+    socket.on('webrtc:ice-candidate', async (data) => {
+      if (!pc || data?.sessionId !== sessionId || !data?.candidate) return;
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+      } catch {
+        // ignore stale candidates
+      }
+    });
+
+    socket.on('host:session-state', (data) => {
+      if (!sessionId || data?.sessionId !== sessionId) return;
+      if (typeof data.paused === 'boolean') hostPaused = data.paused;
+      if (typeof data.allowControl === 'boolean') allowControl = data.allowControl;
+      updateStageUI();
+    });
+
+    socket.on('session:ended', (data) => {
+      if (!sessionId || (data?.sessionId && data.sessionId !== sessionId)) return;
+      cleanupSession();
+      setStatus(`Session ended: ${data?.reason || 'Host disconnected'}`);
+      updateStageUI();
+    });
+  }
+
+  function clearLongPress() {
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  }
+
+  function sendThrottledMove(x, y) {
+    const now = performance.now();
+    if (now - lastMoveSentAt < 16) return;
+    lastMoveSentAt = now;
+    sendControl({ type: 'mousemove', x, y });
+  }
+
+  function bindTouchGestures() {
+    const vp = $('videoViewport');
+
+    vp.addEventListener('pointerdown', (e) => {
+      if (!sessionId) return;
+      vp.focus();
+
+      // Desktop browser mouse: direct mousedown with exact button & normalized coords.
+      if (e.pointerType === 'mouse') {
+        const pt = clientToNormalized(e.clientX, e.clientY);
+        if (!pt || !canSendInput()) return;
+        e.preventDefault();
+        cursorX = pt.x;
+        cursorY = pt.y;
+        sendControl({ type: 'mousedown', button: e.button, x: pt.x, y: pt.y });
+        return;
+      }
+
+      vp.setPointerCapture(e.pointerId);
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 1) {
+        const directPt = inputMode === 'direct' ? clientToNormalized(e.clientX, e.clientY) : null;
+        if (inputMode === 'direct' && directPt) {
+          cursorX = directPt.x;
+          cursorY = directPt.y;
+          sendControl({ type: 'mousemove', x: cursorX, y: cursorY });
+        }
+
+        singleStart = {
+          id: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          startTime: performance.now(),
+          moved: false,
+          longPressed: false,
+        };
+
+        if (dragLock && canSendInput()) {
+          touchDragging = true;
+          sendControl({ type: 'mousedown', button: 0, x: cursorX, y: cursorY });
+        } else {
+          clearLongPress();
+          longPressTimer = setTimeout(() => {
+            if (singleStart && !singleStart.moved && activePointers.size === 1 && canSendInput()) {
+              singleStart.longPressed = true;
+              navigator.vibrate?.(25);
+              sendControl({ type: 'click', button: 2, x: cursorX, y: cursorY });
+            }
+          }, 450);
+        }
+      } else if (activePointers.size === 2) {
+        clearLongPress();
+        if (touchDragging) {
+          touchDragging = false;
+          sendControl({ type: 'mouseup', button: 0, x: cursorX, y: cursorY });
+        }
+        const pts = Array.from(activePointers.values());
+        lastPinch = {
+          dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+          midX: (pts[0].x + pts[1].x) / 2,
+          midY: (pts[0].y + pts[1].y) / 2,
+        };
+        twoFingerStartAt = performance.now();
+        pinchMoved = false;
+      }
+    });
+
+    vp.addEventListener('pointermove', (e) => {
+      // Desktop browser mouse hover / drag.
+      if (e.pointerType === 'mouse') {
+        if (!canSendInput()) return;
+        const pt = clientToNormalized(e.clientX, e.clientY);
+        if (!pt) return;
+        cursorX = pt.x;
+        cursorY = pt.y;
+        sendThrottledMove(pt.x, pt.y);
+        return;
+      }
+
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 1 && singleStart && e.pointerId === singleStart.id) {
+        const dx = e.clientX - singleStart.lastX;
+        const dy = e.clientY - singleStart.lastY;
+        const travel = Math.hypot(e.clientX - singleStart.startX, e.clientY - singleStart.startY);
+        if (travel > 9) {
+          singleStart.moved = true;
+          clearLongPress();
+        }
+        singleStart.lastX = e.clientX;
+        singleStart.lastY = e.clientY;
+
+        if (inputMode === 'trackpad') {
+          const content = getVideoContentRect();
+          if (content) {
+            const sensitivity = 1.25 / zoomScale;
+            cursorX = clamp(cursorX + (dx * sensitivity) / content.width, 0, 1);
+            cursorY = clamp(cursorY + (dy * sensitivity) / content.height, 0, 1);
+            nudgePanForCursor();
+            applyZoomAndCursor();
+            sendThrottledMove(cursorX, cursorY);
+          }
+        } else {
+          const pt = clientToNormalized(e.clientX, e.clientY);
+          if (pt) {
+            cursorX = pt.x;
+            cursorY = pt.y;
+            sendThrottledMove(cursorX, cursorY);
+          }
+        }
+        return;
+      }
+
+      if (activePointers.size === 2 && lastPinch) {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const distDelta = dist - lastPinch.dist;
+        const panDx = midX - lastPinch.midX;
+        const panDy = midY - lastPinch.midY;
+
+        if (Math.hypot(panDx, panDy) > 3 || Math.abs(distDelta) > 3) {
+          pinchMoved = true;
+        }
+
+        const isPinching = Math.abs(distDelta) > 6;
+        if (inputMode === 'trackpad' && !isPinching && canSendInput() && zoomScale <= 1.05) {
+          // Two-finger parallel scroll in Trackpad mode
+          sendControl({ type: 'wheel', deltaX: -panDx * 2, deltaY: -panDy * 2 });
+        } else {
+          // Pinch zoom & pan around midpoint
+          const vpRect = vp.getBoundingClientRect();
+          const relX = midX - vpRect.left;
+          const relY = midY - vpRect.top;
+          const prevScale = zoomScale;
+          const factor = lastPinch.dist > 0 ? dist / lastPinch.dist : 1;
+          zoomScale = clamp(zoomScale * factor, 1.0, 4.0);
+          const ratio = zoomScale / prevScale;
+          panX = relX - (relX - panX) * ratio + panDx;
+          panY = relY - (relY - panY) * ratio + panDy;
+          applyZoomAndCursor();
+        }
+
+        lastPinch = { dist, midX, midY };
+      }
+    });
+
+    function onPointerEnd(e) {
+      if (e.pointerType === 'mouse') {
+        if (!canSendInput()) return;
+        const pt = clientToNormalized(e.clientX, e.clientY);
+        if (!pt) return;
+        e.preventDefault();
+        sendControl({ type: 'mouseup', button: e.button, x: pt.x, y: pt.y });
+        return;
+      }
+
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.delete(e.pointerId);
+
+      if (activePointers.size === 0 && singleStart && e.pointerId === singleStart.id) {
+        clearLongPress();
+        if (touchDragging) {
+          touchDragging = false;
+          sendControl({ type: 'mouseup', button: 0, x: cursorX, y: cursorY });
+        } else if (!singleStart.moved && !singleStart.longPressed && canSendInput()) {
+          const dt = performance.now() - singleStart.startTime;
+          if (dt < 260) {
+            const now = performance.now();
+            const isDouble = now - lastTapAt < 300;
+            lastTapAt = isDouble ? 0 : now;
+            sendControl({ type: 'click', button: 0, double: isDouble, x: cursorX, y: cursorY });
+          }
+        }
+        singleStart = null;
+      }
+
+      if (activePointers.size < 2 && lastPinch) {
+        if (!pinchMoved && performance.now() - twoFingerStartAt < 260 && canSendInput()) {
+          // Two-finger quick tap -> Right click
+          sendControl({ type: 'click', button: 2, x: cursorX, y: cursorY });
+        }
+        lastPinch = null;
+        singleStart = null;
+      }
+    }
+
+    vp.addEventListener('pointerup', onPointerEnd);
+    vp.addEventListener('pointercancel', onPointerEnd);
+    vp.addEventListener('contextmenu', (e) => {
+      if (canSendInput()) e.preventDefault();
+    });
+    vp.addEventListener('wheel', (e) => {
+      if (!canSendInput()) return;
+      e.preventDefault();
+      sendControl({ type: 'wheel', deltaX: e.deltaX, deltaY: e.deltaY });
+    }, { passive: false });
+    vp.addEventListener('keydown', (e) => {
+      if (!canSendInput() || e.key === 'Unidentified' || e.keyCode === 229 || !e.code) return;
+      e.preventDefault();
+      heldPhysicalKeys.add(e.code);
+      sendControl({ type: 'keydown', code: e.code, swapCtrlMeta });
+    });
+    vp.addEventListener('keyup', (e) => {
+      if (!canSendInput() || e.key === 'Unidentified' || e.keyCode === 229 || !e.code) return;
+      e.preventDefault();
+      heldPhysicalKeys.delete(e.code);
+      sendControl({ type: 'keyup', code: e.code, swapCtrlMeta });
+    });
+    window.addEventListener('blur', releasePhysicalKeys);
+  }
+
+  function sendKeyTap(code, explicitMods = null, opts = {}) {
+    if (!canSendInput()) return;
+    const mods = explicitMods ? [...explicitMods] : Array.from(stickyMods);
+    sendControl({
+      type: 'keytap',
+      code,
+      modifiers: mods,
+      swapCtrlMeta: opts.swapCtrlMeta === undefined ? false : Boolean(opts.swapCtrlMeta),
+    });
+    if (!explicitMods && stickyMods.size > 0) {
+      clearStickyMods();
+    }
+  }
+
+  function bindSoftKeyboardBridge() {
+    const bridge = $('softKeyBridge');
+    bridge.value = SENTINEL;
+
+    bridge.addEventListener('focus', () => {
+      if (!bridge.value) bridge.value = SENTINEL;
+    });
+
+    bridge.addEventListener('input', (e) => {
+      const val = bridge.value;
+      const inputType = e.inputType || '';
+
+      if (inputType === 'deleteContentBackward' || val.length === 0) {
+        sendKeyTap('Backspace');
+      } else if (inputType === 'insertLineBreak' || inputType === 'insertParagraph') {
+        sendKeyTap('Enter');
+      } else {
+        const added = val.replace(new RegExp(SENTINEL, 'g'), '');
+        if (added.length > 0) {
+          if (stickyMods.size > 0 && added.length === 1) {
+            const tap = charToKeyTap(added);
+            if (tap) {
+              const mods = Array.from(stickyMods);
+              if (tap.shift && !mods.includes('ShiftLeft') && !mods.includes('ShiftRight')) {
+                mods.push('ShiftLeft');
+              }
+              sendKeyTap(tap.code, mods);
+              clearStickyMods();
+            } else {
+              sendControl({ type: 'text', text: added });
+              clearStickyMods();
+            }
+          } else {
+            sendControl({ type: 'text', text: added });
+          }
+        }
+      }
+
+      bridge.value = SENTINEL;
+    });
+
+    bridge.addEventListener('keydown', (e) => {
+      // Handle physical / Bluetooth keyboards cleanly (skip Android Gboard keyCode 229 / Unidentified).
+      if (e.key === 'Unidentified' || e.keyCode === 229 || !e.code) return;
+      if (e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Tab' || e.key === 'Escape' || e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        sendKeyTap(e.code);
+      }
+    });
+  }
+
+  function bindUI() {
+    $('inputDeviceId').addEventListener('input', (e) => {
+      e.target.value = formatDeviceId(e.target.value);
+    });
+
+    $('btnTogglePin').addEventListener('click', () => {
+      const input = $('inputPin');
+      const showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      $('btnTogglePin').textContent = showing ? 'Show' : 'Hide';
+    });
+
+    $('btnMobileDrawerToggle')?.addEventListener('click', () => {
+      $('remoteStage').classList.toggle('drawer-open');
+    });
+
+    $('btnToggleKeyTray')?.addEventListener('click', () => {
+      $('floatingKeyTray')?.classList.toggle('hidden');
+    });
+
+    $('btnSwapMods').addEventListener('click', () => {
+      releasePhysicalKeys();
+      swapCtrlMeta = !swapCtrlMeta;
+      updateStageUI();
+    });
+
+    $('btnAudioToggle').addEventListener('click', () => {
+      audioMuted = !audioMuted;
+      const vid = $('remoteVideo');
+      vid.muted = audioMuted;
+      if (!audioMuted) vid.play().catch(() => {});
+      updateStageUI();
+    });
+
+    $('stageScreenSelect').addEventListener('change', (e) => {
+      sendControl({ type: 'switch-screen', screenId: e.target.value });
+      resetZoom();
+    });
+
+    $('stageResSelect').addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (val === '__restore__') {
+        sendControl({ type: 'restore-resolution' });
+        return;
+      }
+      const match = val.match(/^(\d+)x(\d+)@(0|1)$/);
+      if (match) {
+        sendControl({
+          type: 'set-resolution',
+          width: Number(match[1]),
+          height: Number(match[2]),
+          hiDpi: match[3] === '1',
+        });
+      }
+    });
+
+    $('btnClipToggle').addEventListener('click', () => {
+      $('fileDrawer').classList.add('hidden');
+      $('clipDrawer').classList.toggle('hidden');
+    });
+    $('btnClipClose').addEventListener('click', () => $('clipDrawer').classList.add('hidden'));
+    $('btnClipPull').addEventListener('click', () => sendControl({ type: 'clipboard-pull' }));
+    $('btnClipSend').addEventListener('click', () => {
+      const txt = $('clipInput').value;
+      if (txt) sendControl({ type: 'clipboard-push', text: txt });
+    });
+    $('btnClipCopy').addEventListener('click', async () => {
+      const input = $('clipInput');
+      try {
+        await navigator.clipboard.writeText(input.value);
+      } catch {
+        // Fallback for plain HTTP LAN origins where navigator.clipboard is restricted.
+        input.select();
+        document.execCommand?.('copy');
+      }
+    });
+
+    $('btnFileToggle').addEventListener('click', () => {
+      $('clipDrawer').classList.add('hidden');
+      $('fileDrawer').classList.toggle('hidden');
+    });
+    $('btnFileClose').addEventListener('click', () => $('fileDrawer').classList.add('hidden'));
+    $('btnMobileSendFile').addEventListener('click', () => $('mobileFileInput').click());
+    $('mobileFileInput').addEventListener('change', (e) => {
+      if (e.target.files?.length) enqueueBrowserFiles(e.target.files);
+      e.target.value = '';
+    });
+
+    const stageVp = $('videoViewport');
+    stageVp.addEventListener('dragover', (e) => {
+      if (sessionId && e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault();
+        stageVp.classList.add('drop-active');
+      }
+    });
+    stageVp.addEventListener('dragleave', () => stageVp.classList.remove('drop-active'));
+    stageVp.addEventListener('drop', (e) => {
+      stageVp.classList.remove('drop-active');
+      if (sessionId && e.dataTransfer?.files?.length) {
+        e.preventDefault();
+        $('fileDrawer').classList.remove('hidden');
+        enqueueBrowserFiles(e.dataTransfer.files);
+      }
+    });
+
+    $('connectForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!socket?.connected) {
+        setStatus('Server is offline. Check your internet connection.', 'error');
+        return;
+      }
+      savePrefs();
+      const deviceId = $('inputDeviceId').value.trim();
+      const secret = $('inputPin').value.trim();
+      const controllerName = $('inputName').value.trim() || 'Remote Browser';
+      setStatus('Connecting to host…', 'pending');
+
+      socket.emit('controller:request-connect', { deviceId, secret, pin: secret, controllerName }, (ack) => {
+        if (!ack?.ok) {
+          setStatus(ack?.error || 'Could not connect.', 'error');
+          awaitingApproval = false;
+        } else if (ack.status === 'approved') {
+          awaitingApproval = false;
+        } else {
+          awaitingApproval = true;
+          setStatus('Waiting for approval on the host computer…', 'pending');
+        }
+        updateStageUI();
+      });
+    });
+
+    $('btnCancel').addEventListener('click', () => {
+      awaitingApproval = false;
+      setStatus('Request cancelled.');
+      updateStageUI();
+    });
+
+    $('btnZoomReset').addEventListener('click', resetZoom);
+
+    $('btnFullscreen').addEventListener('click', async () => {
+      const stage = $('remoteStage');
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+          screen.orientation?.unlock?.();
+        } else {
+          await stage.requestFullscreen();
+          await screen.orientation?.lock?.('landscape').catch(() => {});
+        }
+      } catch {
+        // unsupported on some browsers
+      }
+      setTimeout(applyZoomAndCursor, 150);
+    });
+
+    $('btnDisconnect').addEventListener('click', () => disconnect('Disconnected from phone'));
+
+    $('tapToPlayBtn').addEventListener('click', () => {
+      $('remoteVideo').play().then(() => {
+        $('tapToPlayBtn').classList.add('hidden');
+      }).catch(() => {});
+    });
+
+    // Bottom Dock
+    $('btnModeToggle').addEventListener('click', () => {
+      inputMode = inputMode === 'trackpad' ? 'direct' : 'trackpad';
+      updateStageUI();
+    });
+
+    $('btnLeftClick').addEventListener('click', () => {
+      if (canSendInput()) sendControl({ type: 'click', button: 0, x: cursorX, y: cursorY });
+    });
+
+    $('btnRightClick').addEventListener('click', () => {
+      if (canSendInput()) sendControl({ type: 'click', button: 2, x: cursorX, y: cursorY });
+    });
+
+    $('btnDragLock').addEventListener('click', () => {
+      dragLock = !dragLock;
+      if (!dragLock && touchDragging) {
+        touchDragging = false;
+        sendControl({ type: 'mouseup', button: 0, x: cursorX, y: cursorY });
+      }
+      updateStageUI();
+    });
+
+    $('btnKeyboard').addEventListener('click', () => {
+      $('floatingKeyTray')?.classList.toggle('hidden');
+      const bridge = $('softKeyBridge');
+      bridge.value = SENTINEL;
+      bridge.focus();
+    });
+
+    $('btnTextToggle').addEventListener('click', () => {
+      $('remoteStage').classList.remove('drawer-open');
+      const bar = $('textBar');
+      bar.classList.toggle('hidden');
+      if (!bar.classList.contains('hidden')) {
+        $('textBarInput').focus();
+      }
+    });
+
+    const submitTextBar = (withEnter) => {
+      const input = $('textBarInput');
+      const val = input.value;
+      if (val && canSendInput()) {
+        sendControl({ type: 'text', text: val });
+      }
+      if (withEnter && canSendInput()) {
+        sendControl({ type: 'keytap', code: 'Enter' });
+      }
+      input.value = '';
+    };
+    $('btnTextSend').addEventListener('click', () => submitTextBar(false));
+    $('btnTextSendEnter').addEventListener('click', () => submitTextBar(true));
+    $('btnTextClose').addEventListener('click', () => $('textBar').classList.add('hidden'));
+    $('textBarInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitTextBar(true);
+      }
+    });
+
+    // Mac Quick-Key Strip
+    $('keyStrip').addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.dataset.mod) {
+        const mod = btn.dataset.mod;
+        if (stickyMods.has(mod)) {
+          stickyMods.delete(mod);
+          btn.classList.remove('active');
+        } else {
+          stickyMods.add(mod);
+          btn.classList.add('active');
+        }
+        return;
+      }
+      if (btn.dataset.key) {
+        sendKeyTap(btn.dataset.key);
+        return;
+      }
+      if (btn.dataset.combo) {
+        const parts = btn.dataset.combo.split('+');
+        const keyCode = parts.pop();
+        sendKeyTap(keyCode, parts);
+      }
+    });
+
+    $('remoteVideo').addEventListener('loadedmetadata', applyZoomAndCursor);
+    window.addEventListener('resize', applyZoomAndCursor);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && sessionId) {
+        requestWakeLock();
+      }
+    });
+  }
+
+  function init() {
+    const prefs = loadPrefs();
+    const params = new URLSearchParams(window.location.search);
+    const idFromUrl = params.get('id');
+
+    $('inputDeviceId').value = formatDeviceId(idFromUrl || prefs.deviceId || '');
+    const ua = navigator.userAgent || '';
+    const defaultName = /Android/i.test(ua)
+      ? 'Android Phone'
+      : /iPhone|iPad|iPod/i.test(ua)
+        ? 'iPhone / iPad'
+        : 'Web Browser';
+    $('inputName').value = prefs.name || defaultName;
+    $('cfgStun').value = prefs.stun || 'stun:stun.l.google.com:19302';
+    $('cfgTurn').value = prefs.turn || '';
+    $('cfgTurnUser').value = prefs.turnUser || '';
+    $('cfgTurnPass').value = prefs.turnPass || '';
+
+    const desktopLink = $('desktopPreviewLink');
+    if (desktopLink) {
+      fetch('/api/info')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((info) => {
+          if (info && info.desktopPreview) {
+            desktopLink.classList.remove('hidden');
+          }
+        })
+        .catch(() => {});
+    }
+
+    bindUI();
+    bindTouchGestures();
+    bindSoftKeyboardBridge();
+    connectSocket();
+    updateStageUI();
+  }
+
+  init();
+})();

@@ -1,0 +1,351 @@
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const express = require('express');
+const { Server } = require('socket.io');
+const { RoomManager } = require('./rooms');
+const { getTurnProviderName, resolveIceServers } = require('./ice');
+
+function getLanAddresses() {
+  const interfaces = os.networkInterfaces();
+  const preferred = [];
+  const others = [];
+  for (const [name, addrs] of Object.entries(interfaces)) {
+    if (!Array.isArray(addrs)) continue;
+    for (const addr of addrs) {
+      if (addr.family === 'IPv4' && !addr.internal) {
+        if (/^(en0|en1|wlan0|wifi)/i.test(name)) {
+          preferred.push(addr.address);
+        } else {
+          others.push(addr.address);
+        }
+      }
+    }
+  }
+  return [...preferred, ...others];
+}
+
+function getClientIp(socket) {
+  const forwarded = socket.handshake.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.length > 0) {
+    return forwarded.split(',')[0].trim();
+  }
+  return socket.handshake.address || 'unknown';
+}
+
+function createSignalingServer(options = {}) {
+  const corsOrigin = options.corsOrigin || process.env.CORS_ORIGIN || '*';
+  const app = express();
+  app.set('trust proxy', 1);
+  const httpServer = http.createServer(app);
+  const io = new Server(httpServer, {
+    cors: {
+      origin: corsOrigin,
+      methods: ['GET', 'POST'],
+    },
+    maxHttpBufferSize: 1e6,
+  });
+
+  const rooms = new RoomManager(options.rateLimiter);
+
+  app.get('/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      ...rooms.getStats(),
+      uptimeSeconds: Math.round(process.uptime()),
+    });
+  });
+
+  const desktopRendererDir = path.join(__dirname, '..', '..', 'app', 'src', 'renderer');
+  const hasDesktopPreview = fs.existsSync(desktopRendererDir);
+
+  app.get('/api/info', (_req, res) => {
+    res.json({
+      service: 'RemoteDesk Signaling Server',
+      health: '/health',
+      lanAddresses: getLanAddresses(),
+      turnProvider: getTurnProviderName(options.iceEnv || process.env),
+      desktopPreview: hasDesktopPreview,
+    });
+  });
+
+  app.get('/api/mobile-info', async (req, res) => {
+    const lanIps = getLanAddresses();
+    const deviceId = typeof req.query.deviceId === 'string' ? req.query.deviceId.trim() : '';
+    const rawFwdHost = req.headers['x-forwarded-host'];
+    const fwdHost = typeof rawFwdHost === 'string' && rawFwdHost.trim()
+      ? rawFwdHost.split(',')[0].trim()
+      : '';
+    const hostHeader = fwdHost || req.get('host') || 'localhost:4000';
+    const isLoopback = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(hostHeader);
+    const portPart = hostHeader.includes(':') ? hostHeader.split(':').pop() : '';
+    const baseHost = isLoopback && lanIps[0]
+      ? `${lanIps[0]}${portPart ? `:${portPart}` : ''}`
+      : hostHeader;
+    const rawFwdProto = req.headers['x-forwarded-proto'];
+    const fwdProto = typeof rawFwdProto === 'string' ? rawFwdProto.split(',')[0].trim() : '';
+    const protocol = (fwdProto === 'https' || req.protocol === 'https') ? 'https' : 'http';
+    const mobileUrl = `${protocol}://${baseHost}/${/^\d{3}-\d{3}-\d{3}$/.test(deviceId) ? `?id=${encodeURIComponent(deviceId)}` : ''}`;
+    let qrDataUrl = '';
+    try {
+      const QRCode = require('qrcode');
+      qrDataUrl = await QRCode.toDataURL(mobileUrl, {
+        margin: 1,
+        width: 180,
+        color: { dark: '#e8eefb', light: '#202124' },
+      });
+    } catch {
+      qrDataUrl = '';
+    }
+    res.json({ mobileUrl, lanIps, qrDataUrl });
+  });
+
+  if (hasDesktopPreview) {
+    app.get('/node_modules/socket.io-client/dist/socket.io.min.js', (_req, res) => {
+      res.redirect('/socket.io/socket.io.js');
+    });
+    app.use('/desktop', express.static(desktopRendererDir));
+  }
+
+  app.use(express.static(path.join(__dirname, '..', 'public')));
+
+  io.on('connection', (socket) => {
+    const clientIp = getClientIp(socket);
+
+    socket.on('host:register', (payload, ack) => {
+      const result = rooms.registerHost(socket.id, payload);
+      if (typeof ack === 'function') ack(result);
+    });
+
+    socket.on('host:update-pin', (payload, ack) => {
+      const result = rooms.updateHostPin(socket.id, payload?.pin);
+      if (typeof ack === 'function') ack(result);
+    });
+
+    socket.on('host:update-unattended', (payload, ack) => {
+      const result = rooms.updateHostUnattended(socket.id, payload);
+      if (typeof ack === 'function') ack(result);
+    });
+
+    socket.on('host:heartbeat', (payload, ack) => {
+      const registered = rooms.isHostRegistered(socket.id, payload?.deviceId);
+      if (typeof ack === 'function') ack({ ok: true, registered });
+    });
+
+    socket.on('host:unregister', (ack) => {
+      const events = rooms.unregisterSocket(socket.id);
+      if (events.endedSession) {
+        io.to(events.endedSession.peerSocketId).emit('session:ended', {
+          sessionId: events.endedSession.session.sessionId,
+          reason: 'Host stopped hosting',
+        });
+      }
+      for (const req of events.cancelledRequests) {
+        if (req.controllerSocketId !== socket.id) {
+          io.to(req.controllerSocketId).emit('controller:rejected', {
+            requestId: req.requestId,
+            reason: 'Host stopped hosting',
+          });
+        }
+      }
+      if (typeof ack === 'function') ack({ ok: true });
+    });
+
+    socket.on('controller:request-connect', async (payload, ack) => {
+      const result = rooms.requestConnect(socket.id, clientIp, payload);
+      if (!result.ok) {
+        if (typeof ack === 'function') ack(result);
+        return;
+      }
+
+      if (result.autoApproved) {
+        const { session, host, controllerName, supersededRequests } = result;
+        const { iceServers } = await resolveIceServers(options.iceEnv || process.env);
+
+        io.to(session.hostSocketId).emit('session:approved', {
+          sessionId: session.sessionId,
+          role: 'host',
+          allowControl: session.allowControl,
+          peerName: controllerName,
+          hostPlatform: session.hostPlatform,
+          autoApproved: true,
+          iceServers,
+        });
+        io.to(session.controllerSocketId).emit('session:approved', {
+          sessionId: session.sessionId,
+          role: 'controller',
+          allowControl: session.allowControl,
+          peerName: host.hostName || 'Host',
+          hostPlatform: session.hostPlatform,
+          autoApproved: true,
+          iceServers,
+        });
+
+        for (const other of supersededRequests) {
+          io.to(other.controllerSocketId).emit('controller:rejected', {
+            requestId: other.requestId,
+            reason: 'Host started an unattended session',
+          });
+        }
+
+        if (typeof ack === 'function') {
+          ack({ ok: true, status: 'approved', sessionId: session.sessionId });
+        }
+        return;
+      }
+
+      const { request } = result;
+      io.to(request.hostSocketId).emit('host:incoming-request', {
+        requestId: request.requestId,
+        controllerName: request.controllerName,
+        controllerSocketId: request.controllerSocketId,
+      });
+
+      socket.emit('controller:awaiting-approval', {
+        requestId: request.requestId,
+        deviceId: request.deviceId,
+      });
+
+      if (typeof ack === 'function') {
+        ack({ ok: true, requestId: request.requestId, status: 'awaiting-approval' });
+      }
+    });
+
+    socket.on('host:respond-request', async (payload, ack) => {
+      const result = rooms.respondRequest(socket.id, payload);
+      if (!result.ok) {
+        if (typeof ack === 'function') ack(result);
+        return;
+      }
+
+      if (!result.accepted) {
+        io.to(result.request.controllerSocketId).emit('controller:rejected', {
+          requestId: result.request.requestId,
+          reason: 'Host declined the connection request',
+        });
+        if (typeof ack === 'function') ack({ ok: true, accepted: false });
+        return;
+      }
+
+      const { session, request, supersededRequests } = result;
+      const { iceServers } = await resolveIceServers(options.iceEnv || process.env);
+
+      io.to(session.hostSocketId).emit('session:approved', {
+        sessionId: session.sessionId,
+        role: 'host',
+        allowControl: session.allowControl,
+        peerName: request.controllerName,
+        hostPlatform: session.hostPlatform,
+        autoApproved: false,
+        iceServers,
+      });
+      io.to(session.controllerSocketId).emit('session:approved', {
+        sessionId: session.sessionId,
+        role: 'controller',
+        allowControl: session.allowControl,
+        peerName: rooms.hosts.get(session.deviceId)?.hostName || 'Host',
+        hostPlatform: session.hostPlatform,
+        autoApproved: false,
+        iceServers,
+      });
+
+      for (const other of supersededRequests) {
+        io.to(other.controllerSocketId).emit('controller:rejected', {
+          requestId: other.requestId,
+          reason: 'Host accepted another session',
+        });
+      }
+
+      if (typeof ack === 'function') {
+        ack({ ok: true, accepted: true, sessionId: session.sessionId });
+      }
+    });
+
+    socket.on('webrtc:offer', (payload) => {
+      const target = rooms.getRelayTarget(socket.id, payload?.sessionId);
+      if (!target || target.senderRole !== 'host' || !payload?.sdp) return;
+      io.to(target.targetSocketId).emit('webrtc:offer', {
+        sessionId: target.session.sessionId,
+        sdp: payload.sdp,
+      });
+    });
+
+    socket.on('webrtc:answer', (payload) => {
+      const target = rooms.getRelayTarget(socket.id, payload?.sessionId);
+      if (!target || target.senderRole !== 'controller' || !payload?.sdp) return;
+      io.to(target.targetSocketId).emit('webrtc:answer', {
+        sessionId: target.session.sessionId,
+        sdp: payload.sdp,
+      });
+    });
+
+    socket.on('webrtc:ice-candidate', (payload) => {
+      const target = rooms.getRelayTarget(socket.id, payload?.sessionId);
+      if (!target || !payload?.candidate) return;
+      io.to(target.targetSocketId).emit('webrtc:ice-candidate', {
+        sessionId: target.session.sessionId,
+        candidate: payload.candidate,
+      });
+    });
+
+    socket.on('host:session-state', (payload) => {
+      const session = rooms.updateSessionState(socket.id, payload);
+      if (!session) return;
+      io.to(session.controllerSocketId).emit('host:session-state', {
+        sessionId: session.sessionId,
+        paused: session.paused,
+        allowControl: session.allowControl,
+      });
+    });
+
+    socket.on('session:end', (payload) => {
+      const ended = rooms.endSessionBySocket(socket.id);
+      if (!ended) return;
+      io.to(ended.peerSocketId).emit('session:ended', {
+        sessionId: ended.session.sessionId,
+        reason: String(payload?.reason || 'Peer disconnected').slice(0, 120),
+      });
+    });
+
+    socket.on('disconnect', () => {
+      const events = rooms.unregisterSocket(socket.id);
+      if (events.endedSession) {
+        io.to(events.endedSession.peerSocketId).emit('session:ended', {
+          sessionId: events.endedSession.session.sessionId,
+          reason: 'Peer disconnected',
+        });
+      }
+      for (const req of events.cancelledRequests) {
+        if (req.hostSocketId !== socket.id) {
+          io.to(req.hostSocketId).emit('host:request-cancelled', {
+            requestId: req.requestId,
+          });
+        }
+        if (req.controllerSocketId !== socket.id) {
+          io.to(req.controllerSocketId).emit('controller:rejected', {
+            requestId: req.requestId,
+            reason: 'Host disconnected',
+          });
+        }
+      }
+    });
+  });
+
+  return { app, httpServer, io, rooms };
+}
+
+if (require.main === module) {
+  const port = Number(process.env.PORT) || 4000;
+  const host = process.env.BIND_HOST || '0.0.0.0';
+  const { httpServer } = createSignalingServer();
+  httpServer.listen(port, host, () => {
+    console.log(`RemoteDesk signaling server listening on http://localhost:${port}`);
+    const lanIps = getLanAddresses();
+    for (const ip of lanIps) {
+      console.log(`Mobile / LAN controller URL: http://${ip}:${port}`);
+    }
+  });
+}
+
+module.exports = { createSignalingServer, getLanAddresses };

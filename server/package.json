@@ -1,0 +1,19 @@
+{
+  "name": "remote-signal-server",
+  "version": "1.0.0",
+  "description": "Signaling and pairing server for RemoteDesk (consent-based remote desktop app)",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "icons": "node scripts/generate-pwa-icons.js",
+    "test": "node --test test/signaling.test.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
+  }
+}

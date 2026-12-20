@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: remotedesk-signal-server
+    runtime: node
+    rootDir: server
+    # Use 'free' to test with zero card required; switch to 'starter' ($7/mo) for 24/7 zero-sleep hosting
+    plan: free
+    buildCommand: npm install && npm run icons
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: CLOUDFLARE_TURN_KEY_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false
+      - key: METERED_DOMAIN
+        sync: false
+      - key: METERED_API_KEY
+        sync: false
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_SECRET
+        sync: false

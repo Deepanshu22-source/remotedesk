@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http: https: ws: wss:; media-src 'self' blob: mediastream:;"
+  />
+  <title>RemoteDesk</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Minimal Material Top Bar (56px) -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+            <line x1="8" y1="21" x2="16" y2="21"></line>
+            <line x1="12" y1="17" x2="12" y2="21"></line>
+          </svg>
+        </div>
+        <span class="brand-name">RemoteDesk</span>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="serverStatusPill" class="status-pill offline">
+          <span class="status-dot"></span>
+          <span id="serverStatusText">Offline</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- Persistent Host Transparency Bar (visible whenever a session is live) -->
+    <div id="activeSessionBanner" class="session-banner hidden" role="status" aria-live="polite">
+      <div class="session-banner-left">
+        <span id="sessionPulseDot" class="pulse-dot"></span>
+        <span id="sessionBannerLabel">Your desktop is currently shared</span>
+        <span id="sessionModeBadge" class="badge badge-control">Full Control</span>
+      </div>
+      <div class="session-banner-actions">
+        <button id="btnBannerToggleControl" class="btn btn-text btn-sm hidden">Switch to View Only</button>
+        <button id="btnBannerPause" class="btn btn-warning btn-sm hidden">Pause</button>
+        <button id="btnBannerDisconnect" class="btn btn-danger btn-sm">Stop Sharing</button>
+      </div>
+    </div>
+
+    <!-- macOS Permission Strip (only shown on macOS when missing permissions) -->
+    <div id="permissionBanner" class="permission-banner hidden">
+      <div class="permission-info">
+        <strong>Permissions needed on macOS</strong>
+        <span id="permissionDetails">Allow Screen Recording and Accessibility in System Settings.</span>
+      </div>
+      <div class="permission-actions">
+        <button id="btnOpenScreenPerm" class="btn btn-tonal btn-sm">Screen Recording</button>
+        <button id="btnOpenAccessPerm" class="btn btn-tonal btn-sm">Accessibility</button>
+        <button id="btnRefreshPerms" class="btn btn-text btn-sm">Refresh</button>
+      </div>
+    </div>
+
+    <!-- Main Chrome-Remote-Desktop Shell: Left Rail + Centered Column -->
+    <div class="workspace">
+      <aside class="nav-rail" aria-label="Primary navigation">
+        <button id="navAccess" type="button" class="nav-item" data-view="access">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+            <line x1="8" y1="21" x2="16" y2="21"></line>
+            <line x1="12" y1="17" x2="12" y2="21"></line>
+          </svg>
+          <span>Remote Access</span>
+        </button>
+
+        <button id="navSupport" type="button" class="nav-item active" data-view="support">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+            <circle cx="9" cy="7" r="4"></circle>
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+            <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+          </svg>
+          <span>Remote Support</span>
+        </button>
+
+        <button id="navSettings" type="button" class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>Settings</span>
+        </button>
+
+        <div class="nav-spacer"></div>
+        <div class="nav-footer">
+          <span id="hostStateBadge" class="badge badge-idle">Ready</span>
+        </div>
+      </aside>
+
+      <main class="content-scroll">
+        <div class="content-column">
+          <!-- VIEW 1: REMOTE SUPPORT (Default — clean, 2 uncluttered cards) -->
+          <section id="viewSupport" class="page active">
+            <h1 class="page-title">Remote Support</h1>
+
+            <!-- Card 1: Share this screen -->
+            <div class="card">
+              <div class="card-top">
+                <div>
+                  <h2>Share this screen</h2>
+                  <p class="card-desc">Allow someone else to view or control your computer with a one-time access code.</p>
+                </div>
+                <button id="btnToggleHost" type="button" class="btn btn-primary">Generate Code</button>
+              </div>
+
+              <div class="source-strip">
+                <div class="source-strip-left">
+                  <span class="meta-label">Sharing:</span>
+                  <span id="selectedSourceSummary" class="source-summary">Main Display</span>
+                </div>
+                <div class="source-strip-actions">
+                  <button id="btnChangeSource" type="button" class="btn btn-text btn-sm">Change</button>
+                  <button id="btnOpenQrModal" type="button" class="btn btn-tonal btn-sm">Phone QR</button>
+                </div>
+              </div>
+
+              <!-- Expanded cleanly ONLY when hosting is active -->
+              <div id="hostCodeArea" class="code-area hidden">
+                <div class="code-grid">
+                  <div class="code-cell">
+                    <span class="meta-label">ACCESS ID</span>
+                    <div class="code-row">
+                      <span id="hostDeviceId" class="code-value">--- --- ---</span>
+                      <button id="btnCopyDeviceId" type="button" class="btn btn-text btn-sm">Copy</button>
+                    </div>
+                  </div>
+                  <div class="code-cell">
+                    <span class="meta-label">ONE-TIME PIN</span>
+                    <div class="code-row">
+                      <span id="hostPin" class="code-value pin-accent">------</span>
+                      <div class="inline-actions">
+                        <button id="btnCopyPin" type="button" class="btn btn-text btn-sm">Copy</button>
+                        <button id="btnRegeneratePin" type="button" class="btn btn-text btn-sm">New</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="host-session-tools">
+                  <input id="hostFileInput" type="file" multiple class="hidden" />
+                  <button id="btnHostSendFile" type="button" class="btn btn-tonal btn-sm" disabled>Send File</button>
+                  <button id="btnHostRevealFile" type="button" class="btn btn-text btn-sm hidden">Show in Folder</button>
+                  <span id="hostTransferStatus" class="transfer-note hidden"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Card 2: Connect to another computer -->
+            <div class="card">
+              <div class="card-top">
+                <div>
+                  <h2>Connect to another computer</h2>
+                  <p class="card-desc">Enter the Access ID and PIN (or unattended password) of the remote computer.</p>
+                </div>
+                <span id="controllerStateBadge" class="badge badge-idle hidden">Disconnected</span>
+              </div>
+
+              <form id="connectForm" class="connect-grid">
+                <div class="field">
+                  <label for="inputTargetId">Access ID</label>
+                  <input id="inputTargetId" type="text" placeholder="123-456-789" autocomplete="off" required />
+                </div>
+                <div class="field">
+                  <label for="inputTargetPin">PIN or password</label>
+                  <div class="password-row">
+                    <input id="inputTargetPin" type="password" maxlength="128" placeholder="Enter PIN or password" autocomplete="off" required />
+                    <button id="btnTogglePinVisibility" type="button" class="btn btn-text btn-sm">Show</button>
+                  </div>
+                </div>
+                <input id="inputControllerName" type="hidden" />
+                <div class="connect-btn-cell">
+                  <button id="btnConnect" type="submit" class="btn btn-primary">Connect</button>
+                  <button id="btnCancelConnect" type="button" class="btn btn-tonal hidden">Cancel</button>
+                </div>
+              </form>
+
+              <p id="controllerStatusMessage" class="status-message hidden"></p>
+            </div>
+          </section>
+
+          <!-- VIEW 2: REMOTE ACCESS (This device + Saved remote devices) -->
+          <section id="viewAccess" class="page">
+            <h1 class="page-title">Remote Access</h1>
+
+            <div class="card">
+              <div class="card-top">
+                <div>
+                  <h2>This device</h2>
+                  <p class="card-desc">Allow your own phone, Mac, or PC to connect anytime using an unattended password.</p>
+                </div>
+                <span id="accessOnlineBadge" class="badge badge-idle">Offline</span>
+              </div>
+
+              <div class="device-identity-row">
+                <div>
+                  <div id="accessDeviceName" class="device-name-text">This Computer</div>
+                  <div id="accessDeviceId" class="device-id-sub">Start sharing once to assign a permanent ID</div>
+                </div>
+                <button id="btnAccessCopyId" type="button" class="btn btn-text btn-sm">Copy ID</button>
+              </div>
+
+              <div class="divider"></div>
+
+              <div class="setting-row">
+                <label class="toggle-row">
+                  <input id="chkUnattendedEnabled" type="checkbox" />
+                  <span>Enable unattended access (connect without clicking Allow)</span>
+                </label>
+              </div>
+
+              <div class="unattended-setup-row">
+                <input id="inputUnattendedPassword" type="password" placeholder="Set password (min 8 characters)" minlength="8" maxlength="128" autocomplete="new-password" />
+                <button id="btnSaveUnattended" type="button" class="btn btn-tonal">Save Password</button>
+              </div>
+              <p id="unattendedHint" class="field-hint">
+                Off by default. When active, a visible notification and status strip still appear whenever a device connects.
+              </p>
+
+              <div class="divider"></div>
+
+              <div class="setting-stack">
+                <label class="toggle-row">
+                  <input id="chkLaunchAtLogin" type="checkbox" />
+                  <span>Launch RemoteDesk at OS login</span>
+                </label>
+                <label class="toggle-row">
+                  <input id="chkAutoStartHosting" type="checkbox" />
+                  <span>Auto-start hosting when app opens</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-top">
+                <div>
+                  <h2>Remote devices</h2>
+                  <p class="card-desc">Quickly reconnect to your saved or recent computers.</p>
+                </div>
+                <button id="btnToggleAddDevice" type="button" class="btn btn-tonal btn-sm">+ Add device</button>
+              </div>
+
+              <form id="addDeviceForm" class="add-device-form hidden">
+                <input id="inputSaveDeviceName" type="text" placeholder="Nickname (e.g. Office PC)" maxlength="40" required />
+                <input id="inputSaveDeviceId" type="text" placeholder="123-456-789" maxlength="11" required />
+                <button type="submit" class="btn btn-primary btn-sm">Save</button>
+              </form>
+
+              <div id="savedDevicesList" class="devices-list"></div>
+            </div>
+          </section>
+
+          <!-- VIEW 3: SETTINGS -->
+          <section id="viewSettings" class="page">
+            <h1 class="page-title">Settings</h1>
+
+            <div class="card">
+              <h2>Host preferences</h2>
+              <div class="setting-stack">
+                <div class="field-inline">
+                  <label for="selectAudioSource">Desktop audio</label>
+                  <select id="selectAudioSource" class="compact-select">
+                    <option value="loopback">System Audio (Auto Loopback)</option>
+                    <option value="none">Muted (No Audio)</option>
+                  </select>
+                </div>
+                <label class="toggle-row">
+                  <input id="chkKeepAwake" type="checkbox" checked />
+                  <span>Keep computer awake while hosting</span>
+                </label>
+                <label class="toggle-row">
+                  <input id="chkAllowDataSync" type="checkbox" checked />
+                  <span>Allow two-way clipboard sync and file transfer</span>
+                </label>
+                <label class="toggle-row">
+                  <input id="chkAllowResize" type="checkbox" checked />
+                  <span>Allow remote display resize (auto-restores on disconnect)</span>
+                </label>
+                <div id="winElevationRow" class="host-session-tools hidden">
+                  <span id="winAdminBadge" class="badge badge-live hidden">Admin Mode Active</span>
+                  <button id="btnRelaunchAdmin" type="button" class="btn btn-warning btn-sm hidden">Relaunch as Administrator</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Network &amp; relay server</h2>
+              <form id="settingsForm" class="settings-form">
+                <div class="field">
+                  <label for="cfgDisplayName">This device's display name</label>
+                  <input id="cfgDisplayName" type="text" placeholder="My Computer" />
+                </div>
+                <div class="field">
+                  <label for="cfgSignalingUrl">Signaling server URL</label>
+                  <input id="cfgSignalingUrl" type="url" placeholder="http://localhost:4000" required />
+                  <span class="field-hint">Use your HTTPS cloud URL for internet access, or LAN IP on the same Wi-Fi.</span>
+                </div>
+
+                <details class="advanced-details">
+                  <summary>Advanced STUN / TURN relay</summary>
+                  <div class="advanced-inner">
+                    <div class="field">
+                      <label for="cfgStunUrl">STUN server URL</label>
+                      <input id="cfgStunUrl" type="text" placeholder="stun:stun.l.google.com:19302" />
+                    </div>
+                    <div class="field">
+                      <label for="cfgTurnUrl">TURN server URL (optional)</label>
+                      <input id="cfgTurnUrl" type="text" placeholder="turn:your-server.example.com:3478" />
+                    </div>
+                    <div class="field-row">
+                      <div class="field">
+                        <label for="cfgTurnUser">TURN username</label>
+                        <input id="cfgTurnUser" type="text" autocomplete="off" />
+                      </div>
+                      <div class="field">
+                        <label for="cfgTurnPass">TURN credential</label>
+                        <input id="cfgTurnPass" type="password" autocomplete="off" />
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
+                <div class="form-footer-right">
+                  <button type="submit" class="btn btn-primary">Save Settings</button>
+                </div>
+              </form>
+            </div>
+
+            <details class="card log-details">
+              <summary class="log-summary">Session activity log</summary>
+              <div id="hostLog" class="log-entries"></div>
+            </details>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- FULL-BLEED REMOTE VIEWER (Chrome Remote Desktop style: right-edge tab + slide-over drawer) -->
+  <div id="remoteStage" class="remote-stage hidden" role="region" aria-label="Remote desktop viewer">
+    <div id="videoViewport" class="video-viewport" tabindex="0">
+      <video id="remoteVideo" autoplay playsinline muted></video>
+      <div id="hostPausedOverlay" class="paused-overlay hidden">
+        <div class="paused-card">
+          <h3>Host paused screen sharing</h3>
+          <p>The screen is blanked and remote input is temporarily blocked.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Chrome Remote Desktop signature right-edge handle -->
+    <button id="btnDrawerToggle" type="button" class="drawer-handle" title="Session options" aria-label="Toggle session options">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="15 18 9 12 15 6"></polyline>
+      </svg>
+    </button>
+
+    <!-- Slide-Over Session Options Drawer -->
+    <aside id="sessionDrawer" class="session-drawer" aria-label="Session options">
+      <div class="drawer-top">
+        <div>
+          <div id="stagePeerName" class="drawer-peer">Remote Computer</div>
+          <div class="drawer-meta-row">
+            <span id="stageControlBadge" class="badge badge-view">View Only</span>
+            <span id="stageStats" class="stats-pill">— FPS · — ms</span>
+          </div>
+        </div>
+        <button id="btnStageDisconnect" type="button" class="btn btn-danger btn-sm">Disconnect</button>
+      </div>
+
+      <div class="drawer-section">
+        <div class="drawer-section-title">Display &amp; Audio</div>
+        <button id="btnFullscreen" type="button" class="btn btn-tonal btn-sm btn-block">Full-screen</button>
+        <select id="selectRemoteScreen" class="compact-select full hidden" title="Switch remote display"></select>
+        <select id="selectRemoteResolution" class="compact-select full hidden" title="Resize remote display resolution"></select>
+        <button id="btnToggleAudio" type="button" class="btn btn-tonal btn-sm btn-block hidden">Muted</button>
+      </div>
+
+      <div class="drawer-section">
+        <div class="drawer-section-title">Input Controls</div>
+        <button id="btnSwapMods" type="button" class="btn btn-tonal btn-sm btn-block">Swap Ctrl ↔ ⌘</button>
+        <div class="quick-grid">
+          <button id="btnSendSuper" type="button" class="btn btn-tonal btn-sm">Win / ⌘</button>
+          <button id="btnSwitchApp" type="button" class="btn btn-tonal btn-sm">Switch App</button>
+          <button id="btnSpecialCombo" type="button" class="btn btn-tonal btn-sm">Spotlight</button>
+          <button id="btnReleaseKeys" type="button" class="btn btn-tonal btn-sm">Release Keys</button>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <div class="drawer-section-title">File Transfer</div>
+        <input id="controllerFileInput" type="file" multiple class="hidden" />
+        <button id="btnSendFile" type="button" class="btn btn-tonal btn-sm btn-block">Upload File</button>
+        <div id="controllerTransferBar" class="transfer-bar hidden">
+          <span id="controllerTransferText">Ready</span>
+          <button id="btnControllerRevealFile" type="button" class="btn btn-text btn-sm hidden">Show</button>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <div class="drawer-section-title">Clipboard</div>
+        <label class="toggle-row">
+          <input id="chkAutoClipboard" type="checkbox" />
+          <span>Auto-sync clipboard</span>
+        </label>
+        <textarea id="clipboardTextArea" rows="3" placeholder="Clipboard text…"></textarea>
+        <div class="quick-grid">
+          <button id="btnClipPull" type="button" class="btn btn-tonal btn-sm">Get Host</button>
+          <button id="btnClipPush" type="button" class="btn btn-primary btn-sm">Send Local</button>
+        </div>
+        <button id="btnClipCopyLocal" type="button" class="btn btn-text btn-sm btn-block">Copy Here</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- MODAL: Select What to Share -->
+  <div id="sourcePickerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sourcePickerTitle">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3 id="sourcePickerTitle">Select what to share</h3>
+        <div class="inline-actions">
+          <button id="btnRefreshSources" type="button" class="btn btn-text btn-sm">Refresh</button>
+          <button id="btnCloseSourcePicker" type="button" class="btn btn-text btn-sm">Done</button>
+        </div>
+      </div>
+
+      <div class="source-filter-tabs">
+        <button id="filterScreens" type="button" class="filter-tab active" data-kind="screen">Whole Desktop</button>
+        <button id="filterWindows" type="button" class="filter-tab" data-kind="window">Single Window (View Only)</button>
+      </div>
+      <p id="sourceHint" class="field-hint"></p>
+      <div id="sourceGrid" class="source-grid"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: Connect from Android / Phone QR -->
+  <div id="qrModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="qrModalTitle">Connect from phone or browser</h3>
+        <button id="btnCloseQrModal" type="button" class="btn btn-text btn-sm">Close</button>
+      </div>
+      <div class="qr-modal-body">
+        <img id="mobileQrImg" class="mobile-qr-img hidden" alt="QR code to open RemoteDesk Mobile" />
+        <div id="mobileUrlText" class="mobile-url-text">http://localhost:4000/</div>
+        <p class="card-desc">Scan on the same Wi-Fi, then enter your PIN or unattended password. The PIN is never embedded in the QR code.</p>
+        <button id="btnCopyMobileUrl" type="button" class="btn btn-tonal btn-sm">Copy URL</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Incoming Connection Approval (Host) -->
+  <div id="approvalModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="approvalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="approvalTitle">Share this computer?</h3>
+      </div>
+      <p class="modal-body">
+        <strong id="approvalPeerName">Someone</strong> entered your access code and wants to connect to <span id="approvalSourceLabel">Screen</span>.
+      </p>
+      <p id="approvalWindowWarning" class="warning-inline hidden">
+        Single-window sharing is strictly <strong>View Only</strong>.
+      </p>
+      <div class="modal-actions modal-actions-stack">
+        <button id="btnApproveControl" type="button" class="btn btn-primary">Share (View + Control)</button>
+        <button id="btnApproveViewOnly" type="button" class="btn btn-tonal">Share (View Only)</button>
+        <button id="btnDeclineRequest" type="button" class="btn btn-text">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="../../node_modules/socket.io-client/dist/socket.io.min.js"></script>
+  <script src="coordMath.js"></script>
+  <script src="fileTransfer.js"></script>
+  <script src="hostSession.js"></script>
+  <script src="controllerSession.js"></script>
+  <script src="browserPreviewShim.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

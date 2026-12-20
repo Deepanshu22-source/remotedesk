@@ -1,0 +1,24 @@
+{
+  "name": "RemoteDesk Mobile",
+  "short_name": "RemoteDesk",
+  "description": "Consent-based mobile controller for your Mac or Windows computer running RemoteDesk.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

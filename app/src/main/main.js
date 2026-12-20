@@ -1,0 +1,751 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Notification,
+  Tray,
+  clipboard,
+  desktopCapturer,
+  globalShortcut,
+  ipcMain,
+  nativeImage,
+  powerSaveBlocker,
+  screen,
+  session,
+  shell,
+  systemPreferences,
+} = require('electron');
+const { InputController } = require('./inputController');
+const { FileReceiver } = require('./fileReceiver');
+const { checkElevation, relaunchAsAdmin } = require('./elevation');
+const { DisplayResizer } = require('./displayResizer');
+const QRCode = require('qrcode');
+
+function loadDefaultSignalingUrl() {
+  if (process.env.REMOTE_DESK_SIGNALING_URL) {
+    return process.env.REMOTE_DESK_SIGNALING_URL;
+  }
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, '..', '..', 'config.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.defaultSignalingUrl === 'string' && /^https?:\/\//i.test(parsed.defaultSignalingUrl)) {
+      return parsed.defaultSignalingUrl;
+    }
+  } catch {
+    // ignore missing/invalid config.json
+  }
+  return 'http://localhost:4000';
+}
+
+// Enable macOS ScreenCaptureKit loopback audio when supported by Electron/Chromium.
+app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare');
+
+function getLanIpv4List() {
+  const interfaces = os.networkInterfaces();
+  const preferred = [];
+  const others = [];
+  for (const [name, addrs] of Object.entries(interfaces)) {
+    if (!Array.isArray(addrs)) continue;
+    for (const addr of addrs) {
+      if (addr.family === 'IPv4' && !addr.internal) {
+        if (/^(en0|en1|wlan0|wifi)/i.test(name)) {
+          preferred.push(addr.address);
+        } else {
+          others.push(addr.address);
+        }
+      }
+    }
+  }
+  return [...preferred, ...others];
+}
+
+function buildMobileUrl(signalingUrl, deviceId, lanIps) {
+  let baseUrl = signalingUrl || 'http://localhost:4000';
+  try {
+    const parsed = new URL(baseUrl);
+    if (
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '0.0.0.0') &&
+      lanIps.length > 0
+    ) {
+      parsed.hostname = lanIps[0];
+    }
+    parsed.pathname = '/';
+    parsed.search = '';
+    parsed.hash = '';
+    // Intentionally never include the secret PIN in the QR URL.
+    if (deviceId && /^\d{3}-\d{3}-\d{3}$/.test(deviceId)) {
+      parsed.searchParams.set('id', deviceId);
+    }
+    return parsed.toString();
+  } catch {
+    return baseUrl;
+  }
+}
+
+const IS_SMOKE = process.env.SMOKE_TEST === '1';
+const ASSETS_DIR = path.join(__dirname, '..', '..', 'assets');
+const DEFAULT_SETTINGS = {
+  signalingUrl: loadDefaultSignalingUrl(),
+  deviceId: '',
+  displayName: os.hostname() || 'My Computer',
+  stunUrl: 'stun:stun.l.google.com:19302',
+  turnUrl: '',
+  turnUsername: '',
+  turnCredential: '',
+  keepAwake: 'true',
+  unattendedEnabled: 'false',
+  unattendedPassword: '',
+  audioSource: 'loopback',
+  allowDataSync: 'true',
+  allowResolutionResize: 'true',
+  launchAtLogin: 'false',
+  autoStartHosting: 'false',
+};
+
+let keepAwakeBlockerId = null;
+
+function setKeepAwake(enabled) {
+  if (enabled) {
+    if (keepAwakeBlockerId === null || !powerSaveBlocker.isStarted(keepAwakeBlockerId)) {
+      keepAwakeBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+    }
+  } else if (keepAwakeBlockerId !== null) {
+    try {
+      powerSaveBlocker.stop(keepAwakeBlockerId);
+    } catch {
+      // ignore
+    }
+    keepAwakeBlockerId = null;
+  }
+  return keepAwakeBlockerId !== null;
+}
+
+let mainWindow = null;
+let tray = null;
+let isQuitting = false;
+let selectedSource = null;
+let hostState = {
+  active: false,
+  allowControl: false,
+  paused: false,
+  allowDataSync: true,
+  allowResolutionResize: true,
+  peerName: '',
+};
+let shareSystemAudio = true;
+let downloadsDir = '';
+let hostFileReceiver = null;
+let controllerFileReceiver = null;
+const displayResizer = new DisplayResizer();
+
+function canHostResizeDisplay() {
+  return Boolean(
+    hostState.active &&
+    hostState.allowControl &&
+    !hostState.paused &&
+    hostState.allowResolutionResize &&
+    selectedSource?.kind !== 'window'
+  );
+}
+
+function canHostSyncData() {
+  return Boolean(
+    hostState.active &&
+    hostState.allowControl &&
+    !hostState.paused &&
+    hostState.allowDataSync &&
+    selectedSource?.kind !== 'window'
+  );
+}
+
+function getFileReceiver(role) {
+  if (role === 'host') {
+    return canHostSyncData() ? hostFileReceiver : null;
+  }
+  if (role === 'controller') {
+    return controllerFileReceiver;
+  }
+  return null;
+}
+
+const inputController = new InputController();
+let nutLoadResult = { ok: false, error: 'not loaded yet' };
+
+function getSettingsPath() {
+  return path.join(app.getPath('userData'), 'settings.json');
+}
+
+function readSettings() {
+  try {
+    const raw = fs.readFileSync(getSettingsPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function writeSettings(patch) {
+  const current = readSettings();
+  const next = { ...current };
+  const allowedKeys = Object.keys(DEFAULT_SETTINGS);
+  for (const key of allowedKeys) {
+    if (typeof patch?.[key] === 'string') {
+      next[key] = patch[key].trim().slice(0, 500);
+    }
+  }
+  const filePath = getSettingsPath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(next, null, 2), 'utf8');
+  return next;
+}
+
+function getPermissionStatus() {
+  if (process.platform !== 'darwin') {
+    return {
+      platform: process.platform,
+      screen: 'granted',
+      accessibility: true,
+    };
+  }
+  let screenStatus = 'unknown';
+  try {
+    screenStatus = systemPreferences.getMediaAccessStatus('screen');
+  } catch {
+    screenStatus = 'unknown';
+  }
+  let accessibility = false;
+  try {
+    accessibility = systemPreferences.isTrustedAccessibilityClient(false);
+  } catch {
+    accessibility = false;
+  }
+  return {
+    platform: process.platform,
+    screen: screenStatus,
+    accessibility,
+  };
+}
+
+function openPermissionSettings(kind) {
+  if (process.platform !== 'darwin') return false;
+  const urls = {
+    screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+    accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+  };
+  const target = urls[kind];
+  if (!target) return false;
+  shell.openExternal(target).catch(() => {});
+  return true;
+}
+
+function loadTrayIcon(active) {
+  const file = active
+    ? 'trayActive.png'
+    : process.platform === 'darwin'
+      ? 'trayTemplate.png'
+      : 'trayIdleWin.png';
+  const fullPath = path.join(ASSETS_DIR, file);
+  const img = nativeImage.createFromPath(fullPath);
+  if (!active && process.platform === 'darwin') {
+    img.setTemplateImage(true);
+  }
+  return img;
+}
+
+function updateTrayUI() {
+  if (!tray) return;
+  tray.setImage(loadTrayIcon(hostState.active));
+
+  let tooltip = 'RemoteDesk — Idle';
+  if (hostState.active) {
+    tooltip = hostState.paused
+      ? `RemoteDesk — Paused (${hostState.peerName || 'Peer'})`
+      : `RemoteDesk — Connected (Live: ${hostState.peerName || 'Peer'})`;
+  }
+  tray.setToolTip(tooltip);
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: hostState.active
+        ? hostState.paused
+          ? `Paused — ${hostState.peerName || 'Remote Peer'}`
+          : `Connected (Live) — ${hostState.peerName || 'Remote Peer'}`
+        : 'RemoteDesk — Ready (No Active Session)',
+      enabled: false,
+    },
+    { type: 'separator' },
+    {
+      label: 'Show Window',
+      click: () => {
+        if (!mainWindow) return;
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      },
+    },
+    {
+      label: hostState.paused ? 'Resume Screen Sharing' : 'Pause / Blank Screen',
+      enabled: hostState.active,
+      accelerator: 'CommandOrControl+Shift+P',
+      click: () => {
+        mainWindow?.webContents.send('tray:action', 'pause-toggle');
+      },
+    },
+    {
+      label: 'Disconnect Active Session',
+      enabled: hostState.active,
+      accelerator: 'CommandOrControl+Shift+Escape',
+      click: () => {
+        mainWindow?.webContents.send('tray:action', 'disconnect');
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit RemoteDesk',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function updateGlobalShortcuts() {
+  globalShortcut.unregisterAll();
+  if (!hostState.active) return;
+
+  try {
+    globalShortcut.register('CommandOrControl+Shift+P', () => {
+      mainWindow?.webContents.send('tray:action', 'pause-toggle');
+    });
+  } catch {
+    // ignore if taken by OS
+  }
+
+  try {
+    globalShortcut.register('CommandOrControl+Shift+Escape', () => {
+      mainWindow?.webContents.send('tray:action', 'disconnect');
+    });
+  } catch {
+    // ignore if taken by OS
+  }
+}
+
+function setupDisplayMediaHandler() {
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    try {
+      let target = null;
+      if (selectedSource?.id) {
+        const sources = await desktopCapturer.getSources({
+          types: ['screen', 'window'],
+          thumbnailSize: { width: 1, height: 1 },
+        });
+        target = sources.find((s) => s.id === selectedSource.id) || null;
+      }
+      if (!target) {
+        const screens = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: 1, height: 1 },
+        });
+        target = screens[0] || null;
+      }
+      if (!target) {
+        callback({});
+        return;
+      }
+      const response = { video: target };
+      if (request?.audioRequested && shareSystemAudio && selectedSource?.kind !== 'window') {
+        response.audio = 'loopback';
+      }
+      callback(response);
+    } catch {
+      callback({});
+    }
+  });
+}
+
+function createTray() {
+  if (IS_SMOKE) return;
+  try {
+    tray = new Tray(loadTrayIcon(false));
+    tray.on('click', () => {
+      if (mainWindow && !mainWindow.isVisible()) {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    updateTrayUI();
+  } catch {
+    // Headless or unsupported tray environment
+  }
+}
+
+function createMainWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1140,
+    height: 780,
+    minWidth: 880,
+    minHeight: 620,
+    show: !IS_SMOKE,
+    title: 'RemoteDesk',
+    backgroundColor: '#0b1120',
+    icon: path.join(ASSETS_DIR, 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  // Note: Intentionally do NOT call win.setContentProtection(true).
+  // RemoteDesk stays transparent and visible in the OS UI and screen sharing.
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && !IS_SMOKE && hostState.active) {
+      // Keep running visibly in menu bar/tray while a session is active so Host can always pause/disconnect.
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  if (IS_SMOKE) {
+    mainWindow.webContents.on('console-message', (event) => {
+      const level = event?.level;
+      const message = event?.message;
+      if (level === 'error' || (typeof level === 'number' && level >= 3)) {
+        console.error(`[SMOKE_CONSOLE_ERROR] ${message}`);
+      }
+    });
+    mainWindow.webContents.on('render-process-gone', (_event, details) => {
+      console.error(`[SMOKE_RENDERER_GONE] ${JSON.stringify(details)}`);
+      app.exit(1);
+    });
+  }
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle('app:info', () => ({
+    name: app.getName(),
+    version: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    hostname: os.hostname(),
+    electronVersion: process.versions.electron,
+    nutJs: nutLoadResult,
+    isSmoke: IS_SMOKE,
+  }));
+
+  ipcMain.handle('app:mobile-info', async (_event, params) => {
+    const lanIps = getLanIpv4List();
+    const signalingUrl = String(params?.signalingUrl || readSettings().signalingUrl || '');
+    const deviceId = String(params?.deviceId || '').trim();
+    const mobileUrl = buildMobileUrl(signalingUrl, deviceId, lanIps);
+    let qrDataUrl = '';
+    try {
+      qrDataUrl = await QRCode.toDataURL(mobileUrl, {
+        margin: 1,
+        width: 180,
+        color: {
+          dark: '#e8eefb',
+          light: '#0b1120',
+        },
+      });
+    } catch {
+      qrDataUrl = '';
+    }
+    return { mobileUrl, lanIps, qrDataUrl };
+  });
+
+  ipcMain.handle('settings:get', () => readSettings());
+  ipcMain.handle('settings:save', (_event, patch) => writeSettings(patch));
+
+  ipcMain.handle('permissions:status', () => getPermissionStatus());
+  ipcMain.handle('permissions:open', (_event, kind) => openPermissionSettings(kind));
+
+  ipcMain.handle('capture:list-sources', async () => {
+    const displays = screen.getAllDisplays();
+    const sources = await desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      thumbnailSize: { width: 320, height: 180 },
+      fetchWindowIcons: false,
+    });
+
+    let screenIndex = 0;
+    return sources.map((src) => {
+      const isScreen = src.id.startsWith('screen:');
+      let bounds = null;
+      if (isScreen) {
+        const display =
+          displays.find((d) => String(d.id) === String(src.display_id)) ||
+          displays[screenIndex] ||
+          displays[0] ||
+          screen.getPrimaryDisplay();
+        screenIndex += 1;
+        bounds = display.bounds;
+      }
+      return {
+        id: src.id,
+        name: src.name,
+        displayId: src.display_id || '',
+        kind: isScreen ? 'screen' : 'window',
+        bounds,
+        thumbnail: src.thumbnail ? src.thumbnail.toDataURL() : '',
+      };
+    });
+  });
+
+  ipcMain.handle('capture:select-source', (_event, sourceInfo) => {
+    if (!sourceInfo || typeof sourceInfo.id !== 'string') {
+      selectedSource = null;
+      inputController.setDisplayBounds(null);
+      return { ok: false };
+    }
+    selectedSource = {
+      id: sourceInfo.id,
+      displayId: String(sourceInfo.displayId || ''),
+      kind: sourceInfo.kind === 'window' ? 'window' : 'screen',
+      name: String(sourceInfo.name || ''),
+      bounds: sourceInfo.bounds || null,
+    };
+    inputController.setDisplayBounds(selectedSource.kind === 'screen' ? selectedSource.bounds : null);
+    return { ok: true, selectedSource };
+  });
+
+  ipcMain.handle('capture:set-audio', (_event, enabled) => {
+    shareSystemAudio = Boolean(enabled);
+    return { ok: true, shareSystemAudio };
+  });
+
+  ipcMain.handle('clipboard:local-read', () => clipboard.readText().slice(0, 65536));
+  ipcMain.handle('clipboard:local-write', (_event, text) => {
+    if (typeof text === 'string') {
+      clipboard.writeText(text.slice(0, 65536));
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('host:clipboard-read', () => {
+    if (!canHostSyncData()) return { ok: false, text: '' };
+    return { ok: true, text: clipboard.readText().slice(0, 65536) };
+  });
+
+  ipcMain.handle('host:clipboard-write', (_event, text) => {
+    if (!canHostSyncData() || typeof text !== 'string') return { ok: false };
+    clipboard.writeText(text.slice(0, 65536));
+    return { ok: true };
+  });
+
+  ipcMain.handle('files:begin', (_event, params) => {
+    const rx = getFileReceiver(params?.role);
+    if (!rx) return { ok: false, error: 'File transfer blocked by Host settings or pause state' };
+    return rx.begin({ id: params.id, name: params.name, size: params.size });
+  });
+
+  ipcMain.handle('files:chunk', async (_event, params) => {
+    const rx = getFileReceiver(params?.role);
+    if (!rx) return { ok: false, error: 'File transfer blocked' };
+    return rx.writeChunk({ id: params.id, chunk: params.chunk });
+  });
+
+  ipcMain.handle('files:finish', async (_event, params) => {
+    const rx = getFileReceiver(params?.role);
+    if (!rx) return { ok: false, error: 'File transfer blocked' };
+    return rx.finish({ id: params.id });
+  });
+
+  ipcMain.handle('files:abort', (_event, params) => {
+    const rx = params?.role === 'host' ? hostFileReceiver : controllerFileReceiver;
+    if (!rx) return { ok: false };
+    return { ok: rx.abort(params?.id) };
+  });
+
+  ipcMain.handle('files:reveal', (_event, savedPath) => {
+    if (!downloadsDir || typeof savedPath !== 'string') return false;
+    const resolved = path.resolve(savedPath);
+    const allowedRoot = path.resolve(downloadsDir) + path.sep;
+    if (!resolved.startsWith(allowedRoot)) return false;
+    shell.showItemInFolder(resolved);
+    return true;
+  });
+
+  ipcMain.handle('app:set-login-item', (_event, enabled) => {
+    const openAtLogin = Boolean(enabled);
+    writeSettings({ launchAtLogin: String(openAtLogin) });
+    if (app.isPackaged) {
+      try {
+        app.setLoginItemSettings({ openAtLogin, openAsHidden: false });
+      } catch {
+        // ignore if unsupported by OS environment
+      }
+    }
+    return { ok: true, openAtLogin, isPackaged: app.isPackaged };
+  });
+
+  ipcMain.handle('elevation:status', () => checkElevation());
+  ipcMain.handle('elevation:relaunch', async () => {
+    const args = process.argv.slice(1);
+    const res = await relaunchAsAdmin({ execPath: process.execPath, args });
+    if (res.ok) {
+      isQuitting = true;
+      setTimeout(() => app.quit(), 150);
+    }
+    return res;
+  });
+
+  ipcMain.handle('display:list-modes', () => displayResizer.listModes());
+  ipcMain.handle('display:set-mode', async (_event, mode) => {
+    if (!canHostResizeDisplay()) {
+      return { ok: false, error: 'Display resize blocked by Host settings or pause state' };
+    }
+    return displayResizer.applyMode(mode);
+  });
+  ipcMain.handle('display:restore', () => displayResizer.restoreOriginal());
+
+  ipcMain.on('host:session-state', (_event, next) => {
+    const wasActive = hostState.active;
+    const isWindowShare = selectedSource?.kind === 'window';
+    hostState = {
+      active: Boolean(next?.active),
+      // Single-window sharing is always strictly view-only.
+      allowControl: Boolean(next?.allowControl) && !isWindowShare,
+      paused: Boolean(next?.paused),
+      allowDataSync: next?.allowDataSync !== false,
+      allowResolutionResize: next?.allowResolutionResize !== false,
+      peerName: String(next?.peerName || '').slice(0, 80),
+    };
+    inputController.setSessionState(hostState);
+    if (!canHostSyncData()) {
+      hostFileReceiver?.abortAll();
+    }
+    if (wasActive && !hostState.active) {
+      displayResizer.restoreOriginal().catch(() => {});
+    }
+    updateTrayUI();
+    updateGlobalShortcuts();
+
+    if (process.platform === 'darwin' && app.dock) {
+      app.dock.setBadge(hostState.active ? (hostState.paused ? '⏸' : '●') : '');
+    }
+  });
+
+  ipcMain.on('remote-input', (_event, payload) => {
+    // Hard gate enforced in main process regardless of renderer state.
+    if (!hostState.active || !hostState.allowControl || hostState.paused) return;
+    if (selectedSource?.kind === 'window') return;
+    inputController.handleEvent(payload);
+  });
+
+  ipcMain.handle('host:keep-awake', (_event, enabled) => setKeepAwake(Boolean(enabled)));
+
+  ipcMain.on('host:unattended-connected', (_event, info) => {
+    const name = String(info?.controllerName || 'Your remote device').slice(0, 80);
+    if (Notification.isSupported()) {
+      const note = new Notification({
+        title: 'RemoteDesk — Remote Session Connected',
+        body: `${name} connected using your unattended password. Press ${process.platform === 'darwin' ? 'Cmd+Shift+Esc' : 'Ctrl+Shift+Esc'} anytime to disconnect.`,
+      });
+      note.on('click', () => {
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      note.show();
+    }
+  });
+
+  ipcMain.on('host:incoming-request', (_event, info) => {
+    const name = String(info?.controllerName || 'Someone').slice(0, 80);
+    if (Notification.isSupported()) {
+      const note = new Notification({
+        title: 'RemoteDesk — Connection Request',
+        body: `${name} is requesting to view your screen. Open RemoteDesk to approve or decline.`,
+      });
+      note.on('click', () => {
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      note.show();
+    }
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  ipcMain.on('smoke:result', (_event, result) => {
+    if (!IS_SMOKE) return;
+    console.log(`SMOKE_RESULT:${JSON.stringify({ ...result, nutJs: nutLoadResult })}`);
+    const exitCode = result?.ok && nutLoadResult.ok ? 0 : 1;
+    setTimeout(() => app.exit(exitCode), 100);
+  });
+}
+
+app.whenReady().then(() => {
+  downloadsDir = path.join(app.getPath('downloads'), 'RemoteDesk');
+  hostFileReceiver = new FileReceiver({ baseDir: downloadsDir });
+  controllerFileReceiver = new FileReceiver({ baseDir: downloadsDir });
+  nutLoadResult = inputController.load();
+  setupDisplayMediaHandler();
+  registerIpcHandlers();
+  createTray();
+  createMainWindow();
+
+  screen.on('display-metrics-changed', () => {
+    if (selectedSource?.kind === 'screen') {
+      const displays = screen.getAllDisplays();
+      const match =
+        displays.find((d) => String(d.id) === String(selectedSource.displayId)) ||
+        displays[0] ||
+        screen.getPrimaryDisplay();
+      selectedSource.bounds = match.bounds;
+      inputController.setDisplayBounds(match.bounds);
+    }
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createMainWindow();
+    } else if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
+  setKeepAwake(false);
+  displayResizer.restoreOriginal().catch(() => {});
+  hostFileReceiver?.abortAll();
+  controllerFileReceiver?.abortAll();
+  inputController.setSessionState({ active: false, allowControl: false, paused: false });
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin' || IS_SMOKE) {
+    app.quit();
+  }
+});

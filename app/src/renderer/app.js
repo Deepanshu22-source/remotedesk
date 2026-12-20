@@ -1,0 +1,1045 @@
+(function bootstrapApp() {
+  const $ = (id) => document.getElementById(id);
+  const SAVED_DEVICES_KEY = 'remotedesk.recentDevices.v1';
+
+  let appInfo = null;
+  let settings = null;
+  let socket = null;
+  let hostSession = null;
+  let controllerSession = null;
+
+  let allSources = [];
+  let sourceFilterKind = 'screen';
+  let selectedSource = null;
+  let currentMobileUrl = '';
+  let lastHostSavedFile = '';
+  let lastControllerSavedFile = '';
+  let didAutoStartHosting = false;
+
+  function shortcutLabel(kind) {
+    const isMac = appInfo?.platform === 'darwin';
+    if (kind === 'pause') return isMac ? '⌘⇧P' : 'Ctrl+Shift+P';
+    return isMac ? '⌘⇧Esc' : 'Ctrl+Shift+Esc';
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatDeviceId(raw) {
+    const digits = String(raw || '').replace(/\D/g, '').slice(0, 9);
+    if (digits.length <= 3) return digits;
+    if (digits.length <= 6) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+    return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function addLog(message) {
+    const logEl = $('hostLog');
+    if (!logEl) return;
+    const row = document.createElement('div');
+    row.className = 'log-entry';
+    const time = new Date().toLocaleTimeString([], { hour12: false });
+    row.innerHTML = `<span>[${time}]</span> <strong>${escapeHtml(message)}</strong>`;
+    logEl.prepend(row);
+    while (logEl.children.length > 50) {
+      logEl.removeChild(logEl.lastChild);
+    }
+  }
+
+  // Saved / Recent remote devices (localStorage)
+  function loadSavedDevices() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(SAVED_DEVICES_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveDevicesList(list) {
+    try {
+      localStorage.setItem(SAVED_DEVICES_KEY, JSON.stringify(list.slice(0, 20)));
+    } catch {
+      // ignore
+    }
+  }
+
+  function upsertSavedDevice(deviceId, nickname) {
+    const normalized = formatDeviceId(deviceId);
+    if (!/^\d{3}-\d{3}-\d{3}$/.test(normalized)) return;
+    const list = loadSavedDevices();
+    const existing = list.find((d) => d.id === normalized);
+    if (existing) {
+      if (nickname) existing.name = nickname;
+      existing.lastUsed = Date.now();
+    } else {
+      list.unshift({
+        id: normalized,
+        name: nickname || `Computer ${normalized.slice(-3)}`,
+        lastUsed: Date.now(),
+      });
+    }
+    list.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
+    saveDevicesList(list);
+    renderSavedDevices();
+  }
+
+  function renderSavedDevices() {
+    const container = $('savedDevicesList');
+    if (!container) return;
+    const list = loadSavedDevices();
+    container.innerHTML = '';
+
+    if (list.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'No saved devices yet. Connect to a computer or click "+ Add device".';
+      container.appendChild(empty);
+      return;
+    }
+
+    for (const dev of list) {
+      const row = document.createElement('div');
+      row.className = 'device-row';
+      row.innerHTML = `
+        <div class="device-row-main">
+          <span class="device-row-name">${escapeHtml(dev.name)}</span>
+          <span class="device-row-id">${escapeHtml(dev.id)}</span>
+        </div>
+        <div class="inline-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-connect="${escapeHtml(dev.id)}">Connect</button>
+          <button type="button" class="btn btn-text btn-sm" data-remove="${escapeHtml(dev.id)}">Remove</button>
+        </div>
+      `;
+      row.querySelector('[data-connect]').addEventListener('click', () => {
+        $('inputTargetId').value = dev.id;
+        switchView('support');
+        $('inputTargetPin').focus();
+      });
+      row.querySelector('[data-remove]').addEventListener('click', () => {
+        saveDevicesList(loadSavedDevices().filter((d) => d.id !== dev.id));
+        renderSavedDevices();
+      });
+      container.appendChild(row);
+    }
+  }
+
+  function switchView(viewName) {
+    const views = {
+      access: ['navAccess', 'viewAccess'],
+      support: ['navSupport', 'viewSupport'],
+      settings: ['navSettings', 'viewSettings'],
+    };
+    for (const [key, [navId, pageId]] of Object.entries(views)) {
+      const active = key === viewName;
+      $(navId).classList.toggle('active', active);
+      $(pageId).classList.toggle('active', active);
+    }
+  }
+
+  async function populateAudioDevices() {
+    const select = $('selectAudioSource');
+    const saved = settings?.audioSource || 'loopback';
+    select.innerHTML = '';
+    const optLoop = document.createElement('option');
+    optLoop.value = 'loopback';
+    optLoop.textContent = 'System Audio (Auto Loopback)';
+    select.appendChild(optLoop);
+    const optMute = document.createElement('option');
+    optMute.value = 'none';
+    optMute.textContent = 'Muted (No Audio)';
+    select.appendChild(optMute);
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      for (const d of devices) {
+        if (d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default') {
+          const opt = document.createElement('option');
+          opt.value = `device:${d.deviceId}`;
+          opt.textContent = d.label || `Audio Input (${d.deviceId.slice(0, 6)})`;
+          select.appendChild(opt);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    const exists = Array.from(select.options).some((o) => o.value === saved);
+    select.value = exists ? saved : 'loopback';
+  }
+
+  async function refreshMobileQr() {
+    try {
+      const deviceId = hostSession?.getState().deviceId || settings?.deviceId || '';
+      const info = await window.remoteDesk.getMobileInfo({
+        signalingUrl: settings?.signalingUrl,
+        deviceId,
+      });
+      currentMobileUrl = info.mobileUrl || '';
+      $('mobileUrlText').textContent = currentMobileUrl;
+      const img = $('mobileQrImg');
+      if (info.qrDataUrl) {
+        img.src = info.qrDataUrl;
+        img.classList.remove('hidden');
+      } else {
+        img.classList.add('hidden');
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function getIceServers() {
+    const servers = [];
+    if (settings?.stunUrl) {
+      servers.push({ urls: settings.stunUrl });
+    } else {
+      servers.push({ urls: 'stun:stun.l.google.com:19302' });
+    }
+    if (settings?.turnUrl) {
+      const turn = { urls: settings.turnUrl };
+      if (settings.turnUsername) turn.username = settings.turnUsername;
+      if (settings.turnCredential) turn.credential = settings.turnCredential;
+      servers.push(turn);
+    }
+    return servers;
+  }
+
+  function setServerStatus(online, label) {
+    const pill = $('serverStatusPill');
+    pill.classList.toggle('online', online);
+    pill.classList.toggle('offline', !online);
+    $('serverStatusText').textContent = label || (online ? 'Online' : 'Offline');
+  }
+
+  async function refreshPermissions() {
+    const status = await window.remoteDesk.getPermissions();
+    if (status.platform !== 'darwin') {
+      $('permissionBanner').classList.add('hidden');
+      return;
+    }
+    const missing = [];
+    if (status.screen !== 'granted') missing.push(`Screen Recording (${status.screen})`);
+    if (!status.accessibility) missing.push('Accessibility');
+
+    if (missing.length > 0) {
+      $('permissionDetails').textContent = `Missing: ${missing.join(', ')}. Open System Settings to allow access.`;
+      $('permissionBanner').classList.remove('hidden');
+    } else {
+      $('permissionBanner').classList.add('hidden');
+    }
+  }
+
+  function updateSelectedSourceSummary() {
+    const label = selectedSource
+      ? `${selectedSource.name}${selectedSource.kind === 'window' ? ' (View Only)' : ''}`
+      : 'None selected';
+    $('selectedSourceSummary').textContent = label;
+  }
+
+  async function refreshSources() {
+    try {
+      allSources = await window.remoteDesk.listSources();
+      if (!selectedSource) {
+        selectedSource = allSources.find((s) => s.kind === 'screen') || allSources[0] || null;
+      } else {
+        const refreshed = allSources.find((s) => s.id === selectedSource.id);
+        selectedSource = refreshed || allSources.find((s) => s.kind === sourceFilterKind) || allSources[0] || null;
+      }
+      if (selectedSource) {
+        await window.remoteDesk.selectSource(selectedSource);
+      }
+      updateSelectedSourceSummary();
+      renderSourceGrid();
+    } catch (err) {
+      addLog(`Could not list capture sources: ${err.message}`);
+    }
+  }
+
+  function renderSourceGrid() {
+    const grid = $('sourceGrid');
+    grid.innerHTML = '';
+    const filtered = allSources.filter((s) => s.kind === sourceFilterKind);
+
+    $('sourceHint').textContent =
+      sourceFilterKind === 'screen'
+        ? 'Select a display to share. Full control is only allowed for whole-desktop shares when you click Share (View + Control).'
+        : 'Single-window sharing is strictly View Only so remote clicks cannot land on other apps.';
+
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'field-hint';
+      empty.textContent = `No ${sourceFilterKind === 'screen' ? 'screens' : 'windows'} found.`;
+      grid.appendChild(empty);
+      return;
+    }
+
+    for (const src of filtered) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `source-card${selectedSource?.id === src.id ? ' selected' : ''}`;
+      card.innerHTML = `
+        <img class="source-thumb" src="${src.thumbnail}" alt="${escapeHtml(src.name)}" />
+        <div class="source-meta">
+          <div class="source-title">${escapeHtml(src.name)}</div>
+          <div class="source-sub">${src.kind === 'screen' && src.bounds ? `${src.bounds.width}×${src.bounds.height}` : 'View Only'}</div>
+        </div>
+      `;
+      card.addEventListener('click', async () => {
+        selectedSource = src;
+        await window.remoteDesk.selectSource(src);
+        updateSelectedSourceSummary();
+        renderSourceGrid();
+      });
+      grid.appendChild(card);
+    }
+  }
+
+  function updateHostUI() {
+    const st = hostSession.getState();
+    $('hostDeviceId').textContent = st.deviceId || '--- --- ---';
+    $('hostPin').textContent = st.pin || '------';
+    $('hostCodeArea').classList.toggle('hidden', !st.isHosting);
+
+    $('accessDeviceName').textContent = settings?.displayName || 'This Computer';
+    const knownId = st.deviceId || settings?.deviceId || '';
+    $('accessDeviceId').textContent = knownId || 'Click Generate Code once to assign an ID';
+    const accessBadge = $('accessOnlineBadge');
+    accessBadge.textContent = st.isHosting ? (st.sessionActive ? 'In Session' : 'Online') : 'Offline';
+    accessBadge.className = `badge ${st.isHosting ? 'badge-live' : 'badge-idle'}`;
+
+    const toggleBtn = $('btnToggleHost');
+    toggleBtn.textContent = st.isHosting ? 'Stop Sharing' : 'Generate Code';
+    toggleBtn.classList.toggle('btn-danger', st.isHosting);
+    toggleBtn.classList.toggle('btn-primary', !st.isHosting);
+
+    const badge = $('hostStateBadge');
+    $('btnHostSendFile').disabled = !st.sessionActive;
+    if (st.sessionActive) {
+      badge.textContent = st.paused ? 'Paused' : 'Sharing Live';
+      badge.className = `badge ${st.paused ? 'badge-paused' : 'badge-live'}`;
+    } else if (st.isHosting) {
+      badge.textContent = 'Waiting for Peer';
+      badge.className = 'badge badge-view';
+    } else {
+      badge.textContent = 'Ready';
+      badge.className = 'badge badge-idle';
+    }
+
+    updateActiveBanner();
+  }
+
+  function updateControllerUI() {
+    const st = controllerSession.getState();
+    const badge = $('controllerStateBadge');
+    const msg = $('controllerStatusMessage');
+
+    if (st.sessionActive) {
+      badge.classList.add('hidden');
+      $('remoteStage').classList.remove('hidden');
+      $('stagePeerName').textContent = st.peerName;
+      $('stageControlBadge').textContent = st.allowControl ? 'Full Control' : 'View Only';
+      $('stageControlBadge').className = `badge ${st.allowControl ? 'badge-control' : 'badge-view'}`;
+      $('hostPausedOverlay').classList.toggle('hidden', !st.hostPaused);
+      $('videoViewport').classList.toggle('control-active', st.allowControl && !st.hostPaused);
+      $('btnSwapMods').classList.toggle('btn-toggle-active', Boolean(st.swapCtrlMeta));
+      const isWinHost = st.hostPlatform === 'win32';
+      $('btnSpecialCombo').textContent = isWinHost ? 'Task Mgr' : 'Spotlight';
+      $('btnSendSuper').textContent = isWinHost ? '⊞ Win' : '⌘ Cmd';
+      const audioBtn = $('btnToggleAudio');
+      audioBtn.classList.toggle('hidden', !st.remoteHasAudio);
+      audioBtn.textContent = st.audioMuted ? '🔇 Audio Off' : '🔊 Audio On';
+      audioBtn.classList.toggle('btn-toggle-active', !st.audioMuted);
+      renderRemoteScreensSelect(st.remoteScreens, st.activeScreenId);
+    } else {
+      $('remoteStage').classList.add('hidden');
+      $('remoteStage').classList.remove('drawer-open');
+      if (st.awaitingApproval) {
+        badge.textContent = 'Awaiting approval';
+        badge.className = 'badge badge-paused';
+        badge.classList.remove('hidden');
+        $('btnConnect').disabled = true;
+        $('btnCancelConnect').classList.remove('hidden');
+        msg.className = 'status-message pending';
+        msg.textContent = 'Waiting for the host computer to approve your request…';
+        msg.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+        $('btnConnect').disabled = false;
+        $('btnCancelConnect').classList.add('hidden');
+      }
+    }
+
+    updateActiveBanner();
+  }
+
+  function renderRemoteScreensSelect(screens, activeId) {
+    const sel = $('selectRemoteScreen');
+    if (!Array.isArray(screens) || screens.length === 0) {
+      sel.classList.add('hidden');
+      return;
+    }
+    sel.classList.remove('hidden');
+    sel.innerHTML = '';
+    for (const s of screens) {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.width && s.height ? `${s.name} (${s.width}×${s.height})` : s.name;
+      if (s.id === activeId) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+
+  function renderRemoteResolutionSelect(modes, current, hasOriginal) {
+    const sel = $('selectRemoteResolution');
+    if (!Array.isArray(modes) || modes.length === 0) {
+      sel.classList.add('hidden');
+      return;
+    }
+    sel.classList.remove('hidden');
+    sel.innerHTML = '';
+    for (const m of modes) {
+      const opt = document.createElement('option');
+      opt.value = `${m.width}x${m.height}@${m.hiDpi ? 1 : 0}`;
+      opt.textContent = `${m.width}×${m.height}${m.hiDpi ? ' HiDPI' : ''}`;
+      if (current && current.width === m.width && current.height === m.height && Boolean(current.hiDpi) === Boolean(m.hiDpi)) {
+        opt.selected = true;
+      }
+      sel.appendChild(opt);
+    }
+    if (hasOriginal) {
+      const rOpt = document.createElement('option');
+      rOpt.value = '__restore__';
+      rOpt.textContent = 'Restore Original';
+      sel.appendChild(rOpt);
+    }
+  }
+
+  function updateActiveBanner() {
+    const banner = $('activeSessionBanner');
+    const h = hostSession.getState();
+
+    if (h.sessionActive) {
+      banner.classList.remove('hidden');
+      banner.classList.toggle('paused', h.paused);
+      $('sessionBannerLabel').textContent = h.paused
+        ? `Sharing paused with ${h.peerName}`
+        : `Your desktop is shared with ${h.peerName}`;
+      $('sessionModeBadge').textContent = h.allowControl ? 'Full Control' : 'View Only';
+      $('sessionModeBadge').className = `badge ${h.allowControl ? 'badge-control' : 'badge-view'}`;
+
+      const isWindow = selectedSource?.kind === 'window';
+      $('btnBannerToggleControl').classList.toggle('hidden', isWindow);
+      $('btnBannerToggleControl').textContent = h.allowControl ? 'Switch to View Only' : 'Enable Control';
+      $('btnBannerPause').classList.remove('hidden');
+      $('btnBannerPause').textContent = h.paused
+        ? `Resume (${shortcutLabel('pause')})`
+        : `Pause (${shortcutLabel('pause')})`;
+      $('btnBannerDisconnect').textContent = `Stop Sharing (${shortcutLabel('disconnect')})`;
+      return;
+    }
+
+    banner.classList.add('hidden');
+  }
+
+  function connectSignaling(url) {
+    if (socket) {
+      socket.removeAllListeners();
+      socket.disconnect();
+    }
+
+    setServerStatus(false, 'Connecting…');
+    socket = globalThis.io(url, {
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionDelay: 1500,
+    });
+
+    socket.on('connect', () => {
+      setServerStatus(true, 'Online');
+      if (!appInfo?.isSmoke && !didAutoStartHosting && settings?.autoStartHosting === 'true' && !hostSession?.getState().isHosting) {
+        didAutoStartHosting = true;
+        hostSession.startHosting(settings.deviceId).then(async (st) => {
+          if (settings.keepAwake !== 'false') {
+            await window.remoteDesk.setKeepAwake(true);
+          }
+          if (st.deviceId && st.deviceId !== settings.deviceId) {
+            settings = await window.remoteDesk.saveSettings({ deviceId: st.deviceId });
+          }
+          updateHostUI();
+          refreshMobileQr();
+        }).catch((err) => addLog(`Auto-start hosting skipped: ${err.message}`));
+      }
+      if (appInfo?.isSmoke) {
+        socket.emit(
+          'host:register',
+          { pin: '123456', hostName: 'Smoke Host', platform: appInfo.platform },
+          async (ack) => {
+            let mobileOk = false;
+            try {
+              const mobileInfo = await window.remoteDesk.getMobileInfo({
+                signalingUrl: settings?.signalingUrl,
+                deviceId: ack?.deviceId || '',
+              });
+              mobileOk = Boolean(
+                mobileInfo?.mobileUrl &&
+                mobileInfo?.qrDataUrl?.startsWith('data:image/png;base64,') &&
+                !mobileInfo.mobileUrl.includes('123456')
+              );
+            } catch {
+              mobileOk = false;
+            }
+            window.remoteDesk.reportSmokeResult({
+              ok: Boolean(
+                ack?.ok &&
+                mobileOk &&
+                typeof window.remoteDesk === 'object' &&
+                typeof window.require === 'undefined'
+              ),
+              deviceId: ack?.deviceId || '',
+              mobileOk,
+              hasPreloadBridge: typeof window.remoteDesk === 'object',
+              hasNodeRequire: typeof window.require !== 'undefined',
+            });
+          }
+        );
+      }
+    });
+
+    socket.on('disconnect', () => setServerStatus(false, 'Offline'));
+    socket.on('connect_error', () => setServerStatus(false, 'Unreachable'));
+
+    if (hostSession) hostSession.setSocket(socket);
+    if (controllerSession) controllerSession.setSocket(socket);
+  }
+
+  function bindUI() {
+    // Left navigation rail
+    $('navAccess').addEventListener('click', () => switchView('access'));
+    $('navSupport').addEventListener('click', () => switchView('support'));
+    $('navSettings').addEventListener('click', () => switchView('settings'));
+
+    // Source Picker Modal
+    $('btnChangeSource').addEventListener('click', () => {
+      refreshSources();
+      $('sourcePickerModal').classList.remove('hidden');
+    });
+    $('btnCloseSourcePicker').addEventListener('click', () => $('sourcePickerModal').classList.add('hidden'));
+    $('filterScreens').addEventListener('click', () => {
+      sourceFilterKind = 'screen';
+      $('filterScreens').classList.add('active');
+      $('filterWindows').classList.remove('active');
+      renderSourceGrid();
+    });
+    $('filterWindows').addEventListener('click', () => {
+      sourceFilterKind = 'window';
+      $('filterWindows').classList.add('active');
+      $('filterScreens').classList.remove('active');
+      renderSourceGrid();
+    });
+    $('btnRefreshSources').addEventListener('click', refreshSources);
+
+    // Phone QR Modal
+    $('btnOpenQrModal').addEventListener('click', async () => {
+      await refreshMobileQr();
+      $('qrModal').classList.remove('hidden');
+    });
+    $('btnCloseQrModal').addEventListener('click', () => $('qrModal').classList.add('hidden'));
+    $('btnCopyMobileUrl').addEventListener('click', () => {
+      if (currentMobileUrl) navigator.clipboard.writeText(currentMobileUrl).catch(() => {});
+    });
+
+    // Permissions
+    $('btnOpenScreenPerm').addEventListener('click', () => window.remoteDesk.openPermissionSettings('screen'));
+    $('btnOpenAccessPerm').addEventListener('click', () => window.remoteDesk.openPermissionSettings('accessibility'));
+    $('btnRefreshPerms').addEventListener('click', refreshPermissions);
+
+    // Host actions
+    $('btnCopyDeviceId').addEventListener('click', () => {
+      const id = hostSession.getState().deviceId;
+      if (id) navigator.clipboard.writeText(id).catch(() => {});
+    });
+    $('btnAccessCopyId').addEventListener('click', () => {
+      const id = hostSession.getState().deviceId || settings?.deviceId;
+      if (id) navigator.clipboard.writeText(id).catch(() => {});
+    });
+    $('btnCopyPin').addEventListener('click', () => {
+      const pin = hostSession.getState().pin;
+      if (pin) navigator.clipboard.writeText(pin).catch(() => {});
+    });
+    $('btnRegeneratePin').addEventListener('click', () => hostSession.regeneratePin());
+
+    $('btnToggleHost').addEventListener('click', async () => {
+      try {
+        if (hostSession.getState().isHosting) {
+          await hostSession.stopHosting();
+          await window.remoteDesk.setKeepAwake(false);
+        } else {
+          const st = await hostSession.startHosting(settings.deviceId);
+          if (settings.keepAwake !== 'false') {
+            await window.remoteDesk.setKeepAwake(true);
+          }
+          if (st.deviceId && st.deviceId !== settings.deviceId) {
+            settings = await window.remoteDesk.saveSettings({ deviceId: st.deviceId });
+          }
+        }
+      } catch (err) {
+        addLog(`Error: ${err.message}`);
+        alert(err.message);
+      }
+      updateHostUI();
+      refreshMobileQr();
+    });
+
+    // Remote Access & Settings controls
+    $('chkKeepAwake').addEventListener('change', async (e) => {
+      const enabled = e.target.checked;
+      settings = await window.remoteDesk.saveSettings({ keepAwake: String(enabled) });
+      if (hostSession.getState().isHosting) {
+        await window.remoteDesk.setKeepAwake(enabled);
+      }
+      addLog(enabled ? 'Keep-awake enabled while hosting.' : 'Keep-awake disabled.');
+    });
+
+    $('chkAllowDataSync').addEventListener('change', async (e) => {
+      const enabled = e.target.checked;
+      settings = await window.remoteDesk.saveSettings({ allowDataSync: String(enabled) });
+      hostSession.syncDataAllowSetting();
+      addLog(enabled ? 'Clipboard & File Transfer enabled.' : 'Clipboard & File Transfer disabled.');
+    });
+
+    $('chkAllowResize').addEventListener('change', async (e) => {
+      const enabled = e.target.checked;
+      settings = await window.remoteDesk.saveSettings({ allowResolutionResize: String(enabled) });
+      hostSession.syncDataAllowSetting();
+      if (hostSession.getState().sessionActive) hostSession.sendResolutionsList();
+      addLog(enabled ? 'Remote display resize enabled.' : 'Remote display resize disabled.');
+    });
+
+    $('chkLaunchAtLogin').addEventListener('change', async (e) => {
+      const enabled = e.target.checked;
+      const res = await window.remoteDesk.setLoginItem(enabled);
+      settings = await window.remoteDesk.saveSettings({ launchAtLogin: String(enabled) });
+      addLog(enabled ? (res?.isPackaged ? 'Enabled Launch at OS login.' : 'Saved Launch at login preference.') : 'Disabled Launch at OS login.');
+    });
+
+    $('chkAutoStartHosting').addEventListener('change', async (e) => {
+      const enabled = e.target.checked;
+      settings = await window.remoteDesk.saveSettings({ autoStartHosting: String(enabled) });
+      addLog(enabled ? 'Auto-start hosting enabled.' : 'Auto-start hosting disabled.');
+    });
+
+    $('btnRelaunchAdmin').addEventListener('click', async () => {
+      const res = await window.remoteDesk.relaunchAsAdmin();
+      if (!res?.ok) addLog(`Elevation failed: ${res?.error || 'cancelled'}`);
+    });
+
+    $('selectAudioSource').addEventListener('change', async (e) => {
+      settings = await window.remoteDesk.saveSettings({ audioSource: e.target.value });
+      addLog(`Desktop audio set to ${e.target.options[e.target.selectedIndex]?.textContent || e.target.value}`);
+    });
+
+    $('btnHostSendFile').addEventListener('click', () => $('hostFileInput').click());
+    $('hostFileInput').addEventListener('change', (e) => {
+      if (e.target.files?.length) hostSession.sendFiles(e.target.files);
+      e.target.value = '';
+    });
+    $('btnHostRevealFile').addEventListener('click', () => {
+      if (lastHostSavedFile) window.remoteDesk.revealFile(lastHostSavedFile);
+    });
+
+    $('btnSaveUnattended').addEventListener('click', async () => {
+      const enabled = $('chkUnattendedEnabled').checked;
+      const password = $('inputUnattendedPassword').value;
+      if (enabled && password.length < 8) {
+        $('unattendedHint').textContent = 'Password must be at least 8 characters.';
+        return;
+      }
+      const res = await hostSession.updateUnattended({ enabled, password });
+      if (!res?.ok) {
+        $('unattendedHint').textContent = res?.error || 'Could not update unattended settings.';
+        return;
+      }
+      settings = await window.remoteDesk.saveSettings({
+        unattendedEnabled: String(enabled),
+        unattendedPassword: enabled ? password : '',
+      });
+      $('unattendedHint').textContent = enabled
+        ? 'Enabled: your own devices can connect using this password (a visible notification still appears).'
+        : 'Off by default. When active, a visible notification and status strip still appear whenever a device connects.';
+    });
+
+    // Saved devices form
+    $('btnToggleAddDevice').addEventListener('click', () => {
+      $('addDeviceForm').classList.toggle('hidden');
+    });
+    $('inputSaveDeviceId').addEventListener('input', (e) => {
+      e.target.value = formatDeviceId(e.target.value);
+    });
+    $('addDeviceForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = $('inputSaveDeviceName').value.trim();
+      const id = $('inputSaveDeviceId').value.trim();
+      if (!/^\d{3}-\d{3}-\d{3}$/.test(formatDeviceId(id))) return;
+      upsertSavedDevice(id, name);
+      $('inputSaveDeviceName').value = '';
+      $('inputSaveDeviceId').value = '';
+      $('addDeviceForm').classList.add('hidden');
+    });
+
+    // Approval Modal
+    $('btnApproveControl').addEventListener('click', () => {
+      $('approvalModal').classList.add('hidden');
+      hostSession.respondToRequest(true, true);
+    });
+    $('btnApproveViewOnly').addEventListener('click', () => {
+      $('approvalModal').classList.add('hidden');
+      hostSession.respondToRequest(true, false);
+    });
+    $('btnDeclineRequest').addEventListener('click', () => {
+      $('approvalModal').classList.add('hidden');
+      hostSession.respondToRequest(false, false);
+    });
+
+    // Active Host Banner
+    $('btnBannerPause').addEventListener('click', () => hostSession.togglePause());
+    $('btnBannerToggleControl').addEventListener('click', () => hostSession.toggleAllowControl());
+    $('btnBannerDisconnect').addEventListener('click', () => {
+      if (hostSession.getState().sessionActive) {
+        hostSession.disconnectSession('Host stopped sharing');
+      }
+    });
+
+    // Controller connect form
+    $('inputTargetId').addEventListener('input', (e) => {
+      e.target.value = formatDeviceId(e.target.value);
+    });
+    $('btnTogglePinVisibility').addEventListener('click', () => {
+      const input = $('inputTargetPin');
+      const showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      $('btnTogglePinVisibility').textContent = showing ? 'Show' : 'Hide';
+    });
+
+    $('connectForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = $('controllerStatusMessage');
+      msg.className = 'status-message pending';
+      msg.textContent = 'Sending request…';
+      msg.classList.remove('hidden');
+      try {
+        const deviceId = $('inputTargetId').value.trim();
+        const secret = $('inputTargetPin').value.trim();
+        await controllerSession.requestConnect({
+          deviceId,
+          secret,
+          pin: secret,
+          controllerName: $('inputControllerName').value.trim() || settings.displayName,
+        });
+        upsertSavedDevice(deviceId);
+      } catch (err) {
+        msg.className = 'status-message error';
+        msg.textContent = err.message;
+      }
+      updateControllerUI();
+    });
+
+    $('btnCancelConnect').addEventListener('click', () => {
+      controllerSession.cancelRequest();
+      const msg = $('controllerStatusMessage');
+      msg.className = 'status-message';
+      msg.textContent = 'Request cancelled.';
+      msg.classList.remove('hidden');
+      updateControllerUI();
+    });
+
+    // Remote Stage Drawer
+    $('btnDrawerToggle').addEventListener('click', () => {
+      $('remoteStage').classList.toggle('drawer-open');
+    });
+    $('btnSwapMods').addEventListener('click', () => controllerSession.toggleSwapCtrlMeta());
+    $('selectRemoteScreen').addEventListener('change', (e) => {
+      controllerSession.requestSwitchScreen(e.target.value);
+    });
+    $('selectRemoteResolution').addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (val === '__restore__') {
+        controllerSession.requestRestoreResolution();
+        return;
+      }
+      const match = val.match(/^(\d+)x(\d+)@(0|1)$/);
+      if (match) {
+        controllerSession.requestSetResolution({
+          width: Number(match[1]),
+          height: Number(match[2]),
+          hiDpi: match[3] === '1',
+        });
+      }
+    });
+    $('btnToggleAudio').addEventListener('click', () => controllerSession.toggleAudioMute());
+    $('chkAutoClipboard').addEventListener('change', (e) => controllerSession.setAutoSyncClipboard(e.target.checked));
+    $('btnClipPull').addEventListener('click', () => controllerSession.pullRemoteClipboard());
+    $('btnClipPush').addEventListener('click', () => controllerSession.pushLocalClipboard());
+    $('btnClipCopyLocal').addEventListener('click', async () => {
+      const txt = $('clipboardTextArea').value;
+      if (txt) await window.remoteDesk.writeLocalClipboard(txt);
+    });
+
+    $('btnSendFile').addEventListener('click', () => $('controllerFileInput').click());
+    $('controllerFileInput').addEventListener('change', (e) => {
+      if (e.target.files?.length) controllerSession.sendFiles(e.target.files);
+      e.target.value = '';
+    });
+    $('btnControllerRevealFile').addEventListener('click', () => {
+      if (lastControllerSavedFile) window.remoteDesk.revealFile(lastControllerSavedFile);
+    });
+
+    const vp = $('videoViewport');
+    vp.addEventListener('dragover', (e) => {
+      if (controllerSession.getState().sessionActive && e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault();
+        vp.classList.add('drop-active');
+      }
+    });
+    vp.addEventListener('dragleave', () => vp.classList.remove('drop-active'));
+    vp.addEventListener('drop', (e) => {
+      vp.classList.remove('drop-active');
+      if (controllerSession.getState().sessionActive && e.dataTransfer?.files?.length) {
+        e.preventDefault();
+        $('remoteStage').classList.add('drawer-open');
+        controllerSession.sendFiles(e.dataTransfer.files);
+      }
+    });
+
+    $('btnSendSuper').addEventListener('click', () => {
+      controllerSession.sendKeyTap('MetaLeft', [], { swapCtrlMeta: false });
+    });
+    $('btnSwitchApp').addEventListener('click', () => {
+      const isWinHost = controllerSession.getState().hostPlatform === 'win32';
+      controllerSession.sendKeyTap('Tab', [isWinHost ? 'AltLeft' : 'MetaLeft'], { swapCtrlMeta: false });
+    });
+    $('btnSpecialCombo').addEventListener('click', () => {
+      const isWinHost = controllerSession.getState().hostPlatform === 'win32';
+      if (isWinHost) {
+        controllerSession.sendKeyTap('Escape', ['ControlLeft', 'ShiftLeft'], { swapCtrlMeta: false });
+      } else {
+        controllerSession.sendKeyTap('Space', ['MetaLeft'], { swapCtrlMeta: false });
+      }
+    });
+    $('btnReleaseKeys').addEventListener('click', () => controllerSession.releaseAllKeys());
+    $('btnFullscreen').addEventListener('click', () => {
+      const stage = $('remoteStage');
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else {
+        stage.requestFullscreen().catch(() => {});
+      }
+    });
+    $('btnStageDisconnect').addEventListener('click', () => {
+      controllerSession.disconnect('Controller disconnected');
+    });
+
+    // Settings Form
+    $('settingsForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const prevUrl = settings.signalingUrl;
+      settings = await window.remoteDesk.saveSettings({
+        signalingUrl: $('cfgSignalingUrl').value,
+        displayName: $('cfgDisplayName').value,
+        stunUrl: $('cfgStunUrl').value,
+        turnUrl: $('cfgTurnUrl').value,
+        turnUsername: $('cfgTurnUser').value,
+        turnCredential: $('cfgTurnPass').value,
+      });
+      $('inputControllerName').value = settings.displayName;
+      $('accessDeviceName').textContent = settings.displayName;
+      if (settings.signalingUrl !== prevUrl) {
+        if (hostSession.getState().isHosting) await hostSession.stopHosting();
+        connectSignaling(settings.signalingUrl);
+      }
+      refreshMobileQr();
+      addLog('Settings saved.');
+    });
+
+    // Tray & global shortcut actions
+    window.remoteDesk.onTrayAction((action) => {
+      if (action === 'pause-toggle' && hostSession.getState().sessionActive) {
+        hostSession.togglePause();
+      } else if (action === 'disconnect') {
+        if (hostSession.getState().sessionActive) {
+          hostSession.disconnectSession('Disconnected via global shortcut / tray');
+        } else if (controllerSession.getState().sessionActive) {
+          controllerSession.disconnect('Disconnected via global shortcut / tray');
+        }
+      }
+    });
+  }
+
+  async function init() {
+    appInfo = await window.remoteDesk.getAppInfo();
+    settings = await window.remoteDesk.getSettings();
+
+    $('inputControllerName').value = settings.displayName;
+    $('cfgSignalingUrl').value = settings.signalingUrl;
+    $('cfgDisplayName').value = settings.displayName;
+    $('cfgStunUrl').value = settings.stunUrl;
+    $('cfgTurnUrl').value = settings.turnUrl;
+    $('cfgTurnUser').value = settings.turnUsername;
+    $('cfgTurnPass').value = settings.turnCredential;
+
+    $('chkKeepAwake').checked = settings.keepAwake !== 'false';
+    $('chkAllowDataSync').checked = settings.allowDataSync !== 'false';
+    $('chkAllowResize').checked = settings.allowResolutionResize !== 'false';
+    $('chkLaunchAtLogin').checked = settings.launchAtLogin === 'true';
+    $('chkAutoStartHosting').checked = settings.autoStartHosting === 'true';
+    $('chkUnattendedEnabled').checked = settings.unattendedEnabled === 'true';
+    $('inputUnattendedPassword').value = settings.unattendedPassword || '';
+
+    hostSession = new window.HostSession({
+      socket: null,
+      getIceServers,
+      getSelectedSource: () => selectedSource,
+      getScreenSources: () => allSources.filter((s) => s.kind === 'screen'),
+      getDisplayName: () => settings.displayName,
+      getHostPlatform: () => appInfo?.platform || 'unknown',
+      getUnattendedConfig: () => ({
+        enabled: $('chkUnattendedEnabled').checked,
+        password: $('inputUnattendedPassword').value,
+      }),
+      getAudioMode: () => $('selectAudioSource').value || 'loopback',
+      getAllowDataSync: () => $('chkAllowDataSync').checked,
+      getAllowResolutionResize: () => $('chkAllowResize').checked,
+      onLog: addLog,
+      onEvent: (eventName, payload) => {
+        if (eventName === 'incoming-request') {
+          const isWindow = selectedSource?.kind === 'window';
+          $('approvalPeerName').textContent = payload.controllerName;
+          $('approvalSourceLabel').textContent = selectedSource?.name || 'Screen';
+          $('btnApproveControl').classList.toggle('hidden', isWindow);
+          $('approvalWindowWarning').classList.toggle('hidden', !isWindow);
+          $('approvalModal').classList.remove('hidden');
+        } else if (eventName === 'request-cancelled') {
+          $('approvalModal').classList.add('hidden');
+        } else if (eventName === 'screen-switched' && payload) {
+          selectedSource = payload;
+          updateSelectedSourceSummary();
+          renderSourceGrid();
+        } else if (eventName === 'file-progress') {
+          const pct = payload.total > 0 ? Math.round((payload.transferred / payload.total) * 100) : 100;
+          const el = $('hostTransferStatus');
+          el.classList.remove('hidden');
+          el.textContent = `${payload.direction === 'send' ? 'Sending' : 'Receiving'} ${payload.name} (${pct}%)`;
+          return;
+        } else if (eventName === 'file-received') {
+          lastHostSavedFile = payload.savedPath || '';
+          const el = $('hostTransferStatus');
+          el.classList.remove('hidden');
+          el.textContent = `Saved ${payload.name} (${formatBytes(payload.size)})`;
+          $('btnHostRevealFile').classList.toggle('hidden', !lastHostSavedFile);
+          return;
+        } else if (eventName === 'file-sent') {
+          const el = $('hostTransferStatus');
+          el.classList.remove('hidden');
+          el.textContent = `Sent ${payload.name} (${formatBytes(payload.size)})`;
+          return;
+        }
+        updateHostUI();
+      },
+    });
+
+    controllerSession = new window.ControllerSession({
+      socket: null,
+      getIceServers,
+      getLocalPlatform: () => appInfo?.platform || 'unknown',
+      videoEl: $('remoteVideo'),
+      viewportEl: $('videoViewport'),
+      onEvent: (eventName, payload) => {
+        const msg = $('controllerStatusMessage');
+        if (eventName === 'rejected') {
+          msg.className = 'status-message error';
+          msg.textContent = payload.reason;
+          msg.classList.remove('hidden');
+        } else if (eventName === 'session-ended') {
+          msg.className = 'status-message';
+          msg.textContent = `Session ended: ${payload.reason}`;
+          msg.classList.remove('hidden');
+          $('stageStats').textContent = '— FPS · — ms';
+        } else if (eventName === 'stats') {
+          const fpsText = payload.fps != null ? `${payload.fps} FPS` : '— FPS';
+          const rttText = payload.rttMs != null ? `${payload.rttMs} ms` : '— ms';
+          $('stageStats').textContent = `${fpsText} · ${rttText}`;
+          return;
+        } else if (eventName === 'error') {
+          msg.className = 'status-message error';
+          msg.textContent = payload.message;
+          msg.classList.remove('hidden');
+        } else if (eventName === 'screens-updated') {
+          renderRemoteScreensSelect(payload.screens, payload.activeScreenId);
+          return;
+        } else if (eventName === 'resolutions-updated') {
+          renderRemoteResolutionSelect(payload.modes, payload.current, payload.hasOriginal);
+          return;
+        } else if (eventName === 'clipboard-received') {
+          $('clipboardTextArea').value = payload;
+          return;
+        } else if (eventName === 'file-progress') {
+          const pct = payload.total > 0 ? Math.round((payload.transferred / payload.total) * 100) : 100;
+          $('controllerTransferBar').classList.remove('hidden');
+          $('controllerTransferText').textContent = `${payload.direction === 'send' ? 'Sending' : 'Receiving'} ${payload.name} (${pct}%)`;
+          $('btnControllerRevealFile').classList.add('hidden');
+          return;
+        } else if (eventName === 'file-received') {
+          lastControllerSavedFile = payload.savedPath || '';
+          $('controllerTransferBar').classList.remove('hidden');
+          $('controllerTransferText').textContent = `Saved ${payload.name}`;
+          $('btnControllerRevealFile').classList.toggle('hidden', !lastControllerSavedFile);
+          return;
+        } else if (eventName === 'file-sent') {
+          $('controllerTransferBar').classList.remove('hidden');
+          $('controllerTransferText').textContent = `Sent ${payload.name}`;
+          return;
+        } else if (eventName === 'file-error') {
+          $('controllerTransferBar').classList.remove('hidden');
+          $('controllerTransferText').textContent = `Error: ${payload.message}`;
+          return;
+        }
+        updateControllerUI();
+      },
+    });
+
+    bindUI();
+    renderSavedDevices();
+    updateHostUI();
+    updateControllerUI();
+
+    if (!appInfo.isSmoke) {
+      await refreshPermissions();
+      await refreshSources();
+      await refreshMobileQr();
+      await populateAudioDevices();
+      try {
+        const elev = await window.remoteDesk.getElevationStatus();
+        if (elev?.platform === 'win32') {
+          $('winElevationRow').classList.remove('hidden');
+          $('winAdminBadge').classList.toggle('hidden', !elev.isAdmin);
+          $('btnRelaunchAdmin').classList.toggle('hidden', elev.isAdmin);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    connectSignaling(settings.signalingUrl);
+    addLog(`RemoteDesk ready (${appInfo.platform} ${appInfo.arch}).`);
+  }
+
+  init();
+})();

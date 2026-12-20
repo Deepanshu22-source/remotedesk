@@ -1,0 +1,84 @@
+{
+  "name": "remotedesk-app",
+  "version": "1.0.0",
+  "description": "Consent-based cross-platform remote desktop app built with Electron, WebRTC, and nut-js",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "icons": "node scripts/generate-icons.js",
+    "set-server": "node scripts/set-default-server.js",
+    "build:mac-helper": "node scripts/build-mac-helper.js",
+    "test": "node --test test/*.test.js",
+    "smoke": "node test/smoke.js",
+    "dist:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "dist:win": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win --x64"
+  },
+  "dependencies": {
+    "@nut-tree-fork/nut-js": "^4.2.6",
+    "qrcode": "^1.5.4",
+    "socket.io-client": "^4.8.4"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.remotedesktop.app",
+    "productName": "RemoteDesk",
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "bin/**/*",
+      "config.json",
+      "node_modules/**/*",
+      "package.json",
+      "!test/**/*",
+      "!scripts/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "scripts/windows",
+        "to": "helpers/windows"
+      },
+      {
+        "from": "scripts/macos",
+        "to": "helpers/macos"
+      }
+    ],
+    "asarUnpack": [
+      "**/*.node",
+      "bin/**",
+      "node_modules/@nut-tree-fork/**"
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "assets/icon.png",
+      "category": "public.app-category.utilities",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSScreenCaptureUsageDescription": "RemoteDesk needs Screen Recording permission to stream your selected screen or window during an approved remote session.",
+        "NSAccessibilityUsageDescription": "RemoteDesk needs Accessibility permission to execute mouse and keyboard input when you explicitly allow remote control."
+      }
+    },
+    "afterSign": "scripts/notarize.js",
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

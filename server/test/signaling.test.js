@@ -1,0 +1,394 @@
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { io: ioClient } = require('socket.io-client');
+const { createSignalingServer } = require('../src/index');
+const { resolveIceServers, getTurnProviderName } = require('../src/ice');
+
+function connectClient(url) {
+  return new Promise((resolve, reject) => {
+    const socket = ioClient(url, {
+      transports: ['websocket'],
+      forceNew: true,
+    });
+    socket.once('connect', () => resolve(socket));
+    socket.once('connect_error', reject);
+  });
+}
+
+function emitAck(socket, event, payload) {
+  return new Promise((resolve) => {
+    socket.emit(event, payload, resolve);
+  });
+}
+
+function waitForEvent(socket, event, timeoutMs = 2000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), timeoutMs);
+    socket.once(event, (data) => {
+      clearTimeout(timer);
+      resolve(data);
+    });
+  });
+}
+
+describe('RemoteDesk signaling server', () => {
+  let srv;
+  let baseUrl;
+
+  before(async () => {
+    srv = createSignalingServer({
+      corsOrigin: '*',
+      rateLimiter: { maxFailures: 5, windowMs: 60_000, blockMs: 60_000 },
+    });
+    await new Promise((resolve) => srv.httpServer.listen(0, '127.0.0.1', resolve));
+    const addr = srv.httpServer.address();
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  after(async () => {
+    srv.io.close();
+    await new Promise((resolve) => srv.httpServer.close(resolve));
+  });
+
+  it('exposes /health and tracks registered hosts', async () => {
+    const host = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '123456',
+        hostName: 'Test Mac',
+        platform: 'darwin',
+      });
+      assert.equal(reg.ok, true);
+      assert.match(reg.deviceId, /^\d{3}-\d{3}-\d{3}$/);
+      assert.equal(reg.pin, '123456');
+
+      const res = await fetch(`${baseUrl}/health`);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.status, 'ok');
+      assert.equal(body.activeHosts, 1);
+    } finally {
+      host.disconnect();
+    }
+  });
+
+  it('rejects wrong PINs and rate-limits after 5 failures', async () => {
+    const host = await connectClient(baseUrl);
+    const controller = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '654321',
+        hostName: 'Locked Host',
+        platform: 'darwin',
+      });
+
+      for (let i = 1; i <= 4; i++) {
+        const res = await emitAck(controller, 'controller:request-connect', {
+          deviceId: reg.deviceId,
+          pin: '000000',
+          controllerName: 'Attacker',
+        });
+        assert.equal(res.ok, false);
+        assert.equal(res.code, 'INVALID_PIN');
+      }
+
+      const fifth = await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        pin: '000000',
+        controllerName: 'Attacker',
+      });
+      assert.equal(fifth.ok, false);
+      assert.equal(fifth.code, 'RATE_LIMITED');
+
+      // Even the right PIN is blocked during the lockout window.
+      const blocked = await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        pin: '654321',
+        controllerName: 'Attacker',
+      });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.code, 'RATE_LIMITED');
+    } finally {
+      host.disconnect();
+      controller.disconnect();
+    }
+  });
+
+  it('handles Host declining an incoming request', async () => {
+    const host = await connectClient(baseUrl);
+    const controller = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '246810',
+        hostName: 'Host Decline Test',
+      });
+
+      const incomingPromise = waitForEvent(host, 'host:incoming-request');
+      const rejectedPromise = waitForEvent(controller, 'controller:rejected');
+
+      const reqAck = await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        pin: '246810',
+        controllerName: 'Visitor',
+      });
+      assert.equal(reqAck.ok, true);
+
+      const incoming = await incomingPromise;
+      assert.equal(incoming.controllerName, 'Visitor');
+
+      const respAck = await emitAck(host, 'host:respond-request', {
+        requestId: incoming.requestId,
+        accepted: false,
+      });
+      assert.equal(respAck.ok, true);
+      assert.equal(respAck.accepted, false);
+
+      const rejected = await rejectedPromise;
+      assert.equal(rejected.requestId, incoming.requestId);
+    } finally {
+      host.disconnect();
+      controller.disconnect();
+    }
+  });
+
+  it('pairs Host and Controller, relays SDP/ICE/state, blocks outsiders, and cleans up on end', async () => {
+    const host = await connectClient(baseUrl);
+    const controller = await connectClient(baseUrl);
+    const outsider = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '135790',
+        hostName: 'Studio Mac',
+      });
+
+      const incomingPromise = waitForEvent(host, 'host:incoming-request');
+      await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        pin: '135790',
+        controllerName: 'Laptop Controller',
+      });
+      const incoming = await incomingPromise;
+
+      const hostApprovedP = waitForEvent(host, 'session:approved');
+      const ctrlApprovedP = waitForEvent(controller, 'session:approved');
+
+      await emitAck(host, 'host:respond-request', {
+        requestId: incoming.requestId,
+        accepted: true,
+        allowControl: true,
+      });
+
+      const hostApproved = await hostApprovedP;
+      const ctrlApproved = await ctrlApprovedP;
+      assert.equal(hostApproved.sessionId, ctrlApproved.sessionId);
+      assert.equal(ctrlApproved.allowControl, true);
+
+      // Outsider attempting to inject SDP/ICE must be ignored.
+      let outsiderOfferDelivered = false;
+      controller.once('webrtc:offer', (data) => {
+        if (data.sdp?.sdp === 'evil') outsiderOfferDelivered = true;
+      });
+      outsider.emit('webrtc:offer', {
+        sessionId: hostApproved.sessionId,
+        sdp: { type: 'offer', sdp: 'evil' },
+      });
+
+      // Legitimate SDP offer/answer & ICE relay.
+      const offerP = waitForEvent(controller, 'webrtc:offer');
+      host.emit('webrtc:offer', {
+        sessionId: hostApproved.sessionId,
+        sdp: { type: 'offer', sdp: 'legit-offer' },
+      });
+      const offer = await offerP;
+      assert.equal(offer.sdp.sdp, 'legit-offer');
+      assert.equal(outsiderOfferDelivered, false);
+
+      const answerP = waitForEvent(host, 'webrtc:answer');
+      controller.emit('webrtc:answer', {
+        sessionId: ctrlApproved.sessionId,
+        sdp: { type: 'answer', sdp: 'legit-answer' },
+      });
+      const answer = await answerP;
+      assert.equal(answer.sdp.sdp, 'legit-answer');
+
+      const iceP = waitForEvent(host, 'webrtc:ice-candidate');
+      controller.emit('webrtc:ice-candidate', {
+        sessionId: ctrlApproved.sessionId,
+        candidate: { candidate: 'candidate:1' },
+      });
+      const ice = await iceP;
+      assert.equal(ice.candidate.candidate, 'candidate:1');
+
+      // Pause state relay.
+      const stateP = waitForEvent(controller, 'host:session-state');
+      host.emit('host:session-state', { paused: true, allowControl: true });
+      const state = await stateP;
+      assert.equal(state.paused, true);
+
+      // End session cleanly.
+      const endedP = waitForEvent(controller, 'session:ended');
+      host.emit('session:end', { reason: 'Host clicked disconnect' });
+      const ended = await endedP;
+      assert.equal(ended.reason, 'Host clicked disconnect');
+      assert.equal(srv.rooms.getStats().activeSessions, 0);
+    } finally {
+      host.disconnect();
+      controller.disconnect();
+      outsider.disconnect();
+    }
+  });
+
+  it('serves the Android Mobile Web / PWA controller static assets and /api/info', async () => {
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /RemoteDesk/);
+    assert.match(html, /\/socket\.io\/socket\.io\.js/);
+
+    const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.display, 'standalone');
+
+    const jsRes = await fetch(`${baseUrl}/mobile.js`);
+    assert.equal(jsRes.status, 200);
+
+    const sioRes = await fetch(`${baseUrl}/socket.io/socket.io.js`);
+    assert.equal(sioRes.status, 200);
+
+    const infoRes = await fetch(`${baseUrl}/api/info`);
+    assert.equal(infoRes.status, 200);
+    const info = await infoRes.json();
+    assert.ok(Array.isArray(info.lanAddresses));
+    assert.equal(info.turnProvider, 'stun-only');
+  });
+
+  it('resolves STUN-only, Coturn HMAC-SHA1, and static TURN ICE servers', async () => {
+    assert.equal(getTurnProviderName({}), 'stun-only');
+    const stunOnly = await resolveIceServers({});
+    assert.equal(stunOnly.provider, 'stun-only');
+    assert.ok(stunOnly.iceServers.length >= 2);
+
+    const hmacEnv = {
+      TURN_URLS: 'turn:turn.example.com:3478,turns:turn.example.com:5349',
+      TURN_SECRET: 'super-secret-key',
+    };
+    assert.equal(getTurnProviderName(hmacEnv), 'coturn-hmac');
+    const hmac = await resolveIceServers(hmacEnv);
+    assert.equal(hmac.provider, 'coturn-hmac');
+    const turnEntry = hmac.iceServers.find((s) => Array.isArray(s.urls));
+    assert.ok(turnEntry);
+    assert.deepEqual(turnEntry.urls, ['turn:turn.example.com:3478', 'turns:turn.example.com:5349']);
+    assert.match(turnEntry.username, /^\d+:remotedesk$/);
+    assert.ok(typeof turnEntry.credential === 'string' && turnEntry.credential.length > 10);
+
+    const staticEnv = {
+      TURN_URLS: 'turn:static.example.com:3478',
+      TURN_USERNAME: 'u1',
+      TURN_CREDENTIAL: 'p1',
+    };
+    assert.equal(getTurnProviderName(staticEnv), 'static-turn');
+    const stat = await resolveIceServers(staticEnv);
+    const statTurn = stat.iceServers.find((s) => s.username === 'u1');
+    assert.equal(statTurn.credential, 'p1');
+  });
+
+  it('supports opt-in unattended password access with min length, auto-approve, hostPlatform, and rate limiting', async () => {
+    const host = await connectClient(baseUrl);
+    const controller = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '112233',
+        hostName: 'Office PC',
+        hostPlatform: 'win32',
+        unattendedEnabled: false,
+      });
+      assert.equal(reg.unattendedEnabled, false);
+
+      // Rejects too-short password (<8 chars).
+      const tooShort = await emitAck(host, 'host:update-unattended', {
+        enabled: true,
+        password: 'short',
+      });
+      assert.equal(tooShort.ok, false);
+
+      // Enables valid unattended password.
+      const enabled = await emitAck(host, 'host:update-unattended', {
+        enabled: true,
+        password: 'StrongPassword!42',
+        allowControl: true,
+      });
+      assert.equal(enabled.ok, true);
+      assert.equal(enabled.unattendedEnabled, true);
+
+      // Connects immediately without waiting for approval popup.
+      const hostApprovedP = waitForEvent(host, 'session:approved');
+      const ctrlApprovedP = waitForEvent(controller, 'session:approved');
+      const ack = await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        secret: 'StrongPassword!42',
+        controllerName: 'My Mac',
+      });
+      assert.equal(ack.ok, true);
+      assert.equal(ack.status, 'approved');
+
+      const hostApproved = await hostApprovedP;
+      const ctrlApproved = await ctrlApprovedP;
+      assert.equal(hostApproved.autoApproved, true);
+      assert.equal(ctrlApproved.autoApproved, true);
+      assert.equal(ctrlApproved.hostPlatform, 'win32');
+      assert.ok(Array.isArray(ctrlApproved.iceServers) && ctrlApproved.iceServers.length >= 2);
+
+      // End session & disable unattended access; password must now fail.
+      const endedP = waitForEvent(host, 'session:ended');
+      controller.emit('session:end', { reason: 'done' });
+      await endedP;
+
+      await emitAck(host, 'host:update-unattended', { enabled: false });
+      const denied = await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        secret: 'StrongPassword!42',
+        controllerName: 'My Mac',
+      });
+      assert.equal(denied.ok, false);
+      assert.equal(denied.code, 'INVALID_PIN');
+    } finally {
+      host.disconnect();
+      controller.disconnect();
+    }
+  });
+
+  it('responds accurately to host:heartbeat for registered vs unregistered sockets', async () => {
+    const host = await connectClient(baseUrl);
+    const other = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '778899',
+        hostName: 'Heartbeat Host',
+      });
+      const okBeat = await emitAck(host, 'host:heartbeat', { deviceId: reg.deviceId });
+      assert.equal(okBeat.ok, true);
+      assert.equal(okBeat.registered, true);
+
+      const wrongBeat = await emitAck(other, 'host:heartbeat', { deviceId: reg.deviceId });
+      assert.equal(wrongBeat.ok, true);
+      assert.equal(wrongBeat.registered, false);
+    } finally {
+      host.disconnect();
+      other.disconnect();
+    }
+  });
+
+  it('builds public HTTPS QR URLs behind cloud reverse proxies without leaking container LAN IPs', async () => {
+    const res = await fetch(`${baseUrl}/api/mobile-info?deviceId=123-456-789`, {
+      headers: {
+        'X-Forwarded-Host': 'remotedesk.example.com',
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.mobileUrl, 'https://remotedesk.example.com/?id=123-456-789');
+    assert.ok(body.qrDataUrl.startsWith('data:image/png;base64,'));
+  });
+});

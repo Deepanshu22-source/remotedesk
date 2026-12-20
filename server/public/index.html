@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#202124" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>RemoteDesk</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <link rel="stylesheet" href="/mobile.css" />
+</head>
+<body>
+  <!-- Clean Connect Screen -->
+  <main id="connectScreen" class="connect-screen">
+    <header class="connect-header">
+      <div class="brand">
+        <img src="/icon-192.png" alt="" class="brand-icon" width="32" height="32" />
+        <h1>RemoteDesk</h1>
+      </div>
+      <div class="header-right">
+        <a id="desktopPreviewLink" href="/desktop/" class="text-link hidden">Desktop UI →</a>
+        <span id="serverPill" class="pill offline">
+          <span class="dot"></span>
+          <span id="serverPillText">Connecting…</span>
+        </span>
+      </div>
+    </header>
+
+    <section class="connect-card">
+      <div>
+        <h2>Connect to a computer</h2>
+        <p class="card-sub">Enter the Access ID and PIN or unattended password.</p>
+      </div>
+
+      <form id="connectForm" autocomplete="off">
+        <div class="field">
+          <label for="inputDeviceId">Access ID</label>
+          <input
+            id="inputDeviceId"
+            type="text"
+            inputmode="numeric"
+            placeholder="123-456-789"
+            maxlength="11"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="inputPin">PIN or password</label>
+          <div class="pw-row">
+            <input
+              id="inputPin"
+              type="password"
+              placeholder="Enter PIN or password"
+              maxlength="128"
+              required
+            />
+            <button id="btnTogglePin" type="button" class="btn-text-sm">Show</button>
+          </div>
+        </div>
+
+        <details class="ice-settings">
+          <summary>Connection options</summary>
+          <div class="ice-fields">
+            <div class="field">
+              <label for="inputName">Your device name</label>
+              <input id="inputName" type="text" placeholder="Android Phone" maxlength="80" />
+            </div>
+            <div class="field">
+              <label for="cfgStun">STUN URL</label>
+              <input id="cfgStun" type="text" placeholder="stun:stun.l.google.com:19302" />
+            </div>
+            <div class="field">
+              <label for="cfgTurn">TURN URL (optional, for 4G/5G)</label>
+              <input id="cfgTurn" type="text" placeholder="turn:your-server.example.com:3478" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="cfgTurnUser">TURN User</label>
+                <input id="cfgTurnUser" type="text" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="cfgTurnPass">TURN Pass</label>
+                <input id="cfgTurnPass" type="password" autocomplete="off" />
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div class="connect-actions">
+          <button id="btnConnect" type="submit" class="btn btn-primary btn-block">Connect</button>
+          <button id="btnCancel" type="button" class="btn btn-tonal btn-block hidden">Cancel</button>
+        </div>
+      </form>
+
+      <p id="statusMsg" class="status-msg hidden"></p>
+    </section>
+
+    <p class="install-hint">Tip: Use Chrome menu <strong>⋮ → Add to Home screen</strong> for fullscreen app mode.</p>
+  </main>
+
+  <!-- Edge-to-Edge Full-Screen Remote Stage -->
+  <section id="remoteStage" class="remote-stage hidden" aria-label="Remote desktop session">
+    <div id="videoViewport" class="video-viewport" tabindex="0">
+      <div id="zoomLayer" class="zoom-layer">
+        <video id="remoteVideo" autoplay playsinline muted></video>
+      </div>
+
+      <div id="virtualCursor" class="virtual-cursor hidden" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22">
+          <path d="M4 2 L4 20 L9 15 L13.2 22 L15.8 20.6 L11.7 13.8 L18.5 13.8 Z" fill="#ffffff" stroke="#202124" stroke-width="1.6" stroke-linejoin="round" />
+        </svg>
+      </div>
+
+      <button id="tapToPlayBtn" type="button" class="tap-to-play hidden">Tap to Start Video</button>
+
+      <div id="pausedOverlay" class="paused-overlay hidden">
+        <div class="paused-box">
+          <h2>Host paused screen sharing</h2>
+          <p>The screen is blanked and remote input is temporarily blocked.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Floating Keyboard Button (compact edge pill) -->
+    <button id="btnKeyboard" type="button" class="fab-pill fab-kbd" title="Open keyboard" aria-label="Open keyboard">⌨</button>
+
+    <!-- Chrome Remote Desktop Right-Edge Menu Handle -->
+    <button id="btnMobileDrawerToggle" type="button" class="drawer-handle" title="Session options" aria-label="Toggle session options">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="15 18 9 12 15 6"></polyline>
+      </svg>
+    </button>
+
+    <!-- Compact Shortcut Bar (shown only when user taps keyboard toggle) -->
+    <div id="floatingKeyTray" class="floating-key-tray hidden">
+      <div id="keyStrip" class="key-strip" aria-label="Shortcut keys">
+        <button type="button" class="key-btn mod" data-mod="MetaLeft">⌘</button>
+        <button type="button" class="key-btn mod" data-mod="AltLeft">⌥</button>
+        <button type="button" class="key-btn mod" data-mod="ControlLeft">⌃</button>
+        <button type="button" class="key-btn mod" data-mod="ShiftLeft">⇧</button>
+        <span class="key-divider"></span>
+        <button type="button" class="key-btn" data-key="Escape">Esc</button>
+        <button type="button" class="key-btn" data-key="Tab">Tab</button>
+        <button type="button" class="key-btn" data-key="Backspace">⌫</button>
+        <button type="button" class="key-btn" data-key="Enter">⏎</button>
+        <button type="button" class="key-btn" data-key="Space">Space</button>
+        <button type="button" class="key-btn" data-key="ArrowLeft">←</button>
+        <button type="button" class="key-btn" data-key="ArrowUp">↑</button>
+        <button type="button" class="key-btn" data-key="ArrowDown">↓</button>
+        <button type="button" class="key-btn" data-key="ArrowRight">→</button>
+        <span class="key-divider"></span>
+        <span id="hostComboGroup" class="combo-group">
+          <button type="button" class="key-btn combo" data-combo="MetaLeft+Space">⌘Space</button>
+          <button type="button" class="key-btn combo" data-combo="MetaLeft+Tab">⌘Tab</button>
+          <button type="button" class="key-btn combo" data-combo="MetaLeft+KeyC">⌘C</button>
+          <button type="button" class="key-btn combo" data-combo="MetaLeft+KeyV">⌘V</button>
+          <button type="button" class="key-btn combo" data-combo="MetaLeft+KeyZ">⌘Z</button>
+          <button type="button" class="key-btn combo" data-combo="MetaLeft+KeyW">⌘W</button>
+        </span>
+      </div>
+    </div>
+
+    <!-- Inline Text / Paste Bar -->
+    <div id="textBar" class="text-bar hidden">
+      <input id="textBarInput" type="text" placeholder="Paste or type text, URL, or command…" autocomplete="off" />
+      <button id="btnTextSend" type="button" class="btn btn-primary btn-sm">Send</button>
+      <button id="btnTextSendEnter" type="button" class="btn btn-tonal btn-sm">⏎</button>
+      <button id="btnTextClose" type="button" class="chip-btn">✕</button>
+    </div>
+
+    <!-- Slide-Over Session Options Drawer -->
+    <aside id="mobileDrawer" class="mobile-drawer" aria-label="Session options">
+      <div class="mdrawer-top">
+        <div class="mdrawer-info">
+          <div id="stageHostName" class="host-name">Remote Computer</div>
+          <div class="mdrawer-meta">
+            <span id="stageBadge" class="badge view">View Only</span>
+            <span id="stageStats" class="stats">— FPS · — ms</span>
+          </div>
+        </div>
+        <button id="btnDisconnect" type="button" class="btn btn-danger btn-sm">Disconnect</button>
+      </div>
+
+      <div class="mdrawer-section">
+        <div class="mdrawer-title">Touch &amp; Mouse</div>
+        <div class="grid-2">
+          <button id="btnModeToggle" type="button" class="btn btn-tonal btn-sm active">Trackpad</button>
+          <button id="btnDragLock" type="button" class="btn btn-tonal btn-sm">Drag Lock</button>
+          <button id="btnLeftClick" type="button" class="btn btn-tonal btn-sm">Left Click</button>
+          <button id="btnRightClick" type="button" class="btn btn-tonal btn-sm">Right Click</button>
+        </div>
+        <div class="grid-2">
+          <button id="btnTextToggle" type="button" class="btn btn-tonal btn-sm">Paste Text (Aa)</button>
+          <button id="btnSwapMods" type="button" class="btn btn-tonal btn-sm">Ctrl ↔ ⌘</button>
+        </div>
+        <button id="btnToggleKeyTray" type="button" class="btn btn-tonal btn-sm btn-block">Toggle Shortcut Bar</button>
+      </div>
+
+      <div class="mdrawer-section">
+        <div class="mdrawer-title">Display &amp; Audio</div>
+        <div class="grid-2">
+          <button id="btnZoomReset" type="button" class="btn btn-tonal btn-sm">Reset 1.0×</button>
+          <button id="btnFullscreen" type="button" class="btn btn-tonal btn-sm">Full-screen</button>
+        </div>
+        <select id="stageScreenSelect" class="mini-select full hidden" title="Switch monitor"></select>
+        <select id="stageResSelect" class="mini-select full hidden" title="Resize remote resolution"></select>
+        <button id="btnAudioToggle" type="button" class="btn btn-tonal btn-sm btn-block hidden">🔇 Audio Muted</button>
+      </div>
+
+      <div class="mdrawer-section">
+        <div class="mdrawer-title">Clipboard</div>
+        <textarea id="clipInput" rows="2" placeholder="Host clipboard…"></textarea>
+        <div class="grid-3">
+          <button id="btnClipPull" type="button" class="btn btn-tonal btn-sm">Pull</button>
+          <button id="btnClipCopy" type="button" class="btn btn-tonal btn-sm">Copy</button>
+          <button id="btnClipSend" type="button" class="btn btn-primary btn-sm">Send</button>
+        </div>
+      </div>
+
+      <div class="mdrawer-section">
+        <div class="mdrawer-title">Files</div>
+        <input id="mobileFileInput" type="file" multiple class="hidden" />
+        <button id="btnMobileSendFile" type="button" class="btn btn-tonal btn-sm btn-block">Send File to Computer</button>
+        <div id="mobileFileProgress" class="stats"></div>
+        <div id="mobileReceivedFiles" class="received-files"></div>
+      </div>
+    </aside>
+
+    <!-- Hidden sentinel input for Android Gboard soft keyboard capture -->
+    <input
+      id="softKeyBridge"
+      class="soft-key-bridge"
+      type="text"
+      autocapitalize="off"
+      autocomplete="off"
+      autocorrect="off"
+      spellcheck="false"
+      aria-label="Soft keyboard input bridge"
+    />
+  </section>
+
+  <!-- Hidden placeholders for compatibility with existing JS references -->
+  <div id="clipDrawer" class="hidden"><button id="btnClipClose" type="button"></button></div>
+  <div id="fileDrawer" class="hidden"><button id="btnFileClose" type="button"></button></div>
+  <button id="btnClipToggle" type="button" class="hidden"></button>
+  <button id="btnFileToggle" type="button" class="hidden"></button>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/mobile.js"></script>
+</body>
+</html>
