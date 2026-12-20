@@ -82,6 +82,7 @@
   // State
   let socket = null;
   let pc = null;
+  let pendingIceCandidates = [];
   let dataChannel = null;
   let fileChannel = null;
   let sessionId = null;
@@ -153,13 +154,22 @@
   function mergeIceServers(localServers, serverServers) {
     const out = [];
     const seen = new Set();
+    const blockedPort53 = /:53(\?|$|\/)/i;
     const all = [...(Array.isArray(serverServers) ? serverServers : []), ...(Array.isArray(localServers) ? localServers : [])];
     for (const s of all) {
       if (!s || !s.urls) continue;
-      const key = `${Array.isArray(s.urls) ? s.urls.join(',') : s.urls}|${s.username || ''}`;
+      const rawUrls = Array.isArray(s.urls) ? s.urls : [s.urls];
+      const cleanUrls = rawUrls
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => u && !blockedPort53.test(u));
+      if (cleanUrls.length === 0) continue;
+      const key = `${cleanUrls.join(',')}|${s.username || ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push(s);
+      const entry = { urls: cleanUrls.length === 1 ? cleanUrls[0] : cleanUrls };
+      if (s.username !== undefined) entry.username = s.username;
+      if (s.credential !== undefined) entry.credential = s.credential;
+      out.push(entry);
     }
     return out.length > 0 ? out : [{ urls: 'stun:stun.l.google.com:19302' }];
   }
@@ -435,14 +445,18 @@
   }
 
   function enqueueBrowserFiles(fileList) {
-    if (!fileChannel || fileChannel.readyState !== 'open') {
+    if (!fileChannel || (fileChannel.readyState !== 'open' && fileChannel.readyState !== 'connecting')) {
       $('mobileFileProgress').textContent = 'File channel not ready';
       return;
     }
     for (const f of Array.from(fileList || [])) {
       fileSendQueue.push(f);
     }
-    drainBrowserFileQueue();
+    if (fileChannel.readyState === 'open') {
+      drainBrowserFileQueue();
+    } else {
+      $('mobileFileProgress').textContent = 'Waiting for file channel…';
+    }
   }
 
   async function drainBrowserFileQueue() {
@@ -508,7 +522,7 @@
         row.appendChild(a);
         $('mobileReceivedFiles').prepend(row);
         $('mobileFileProgress').textContent = `Received ${browserRx.name}`;
-        $('fileDrawer').classList.remove('hidden');
+        $('remoteStage').classList.add('drawer-open');
         browserRx = null;
         return;
       }
@@ -644,6 +658,7 @@
         fileChannel = event.channel;
         fileChannel.binaryType = 'arraybuffer';
         try { fileChannel.bufferedAmountLowThreshold = 256 * 1024; } catch { /* noop */ }
+        fileChannel.addEventListener('open', drainBrowserFileQueue);
         fileChannel.onmessage = (msgEvent) => handleFileChannelMessage(msgEvent.data);
       }
     };
@@ -682,6 +697,7 @@
     hostPlatform = 'unknown';
     swapCtrlMeta = false;
     sessionIceServers = null;
+    pendingIceCandidates = [];
     awaitingApproval = false;
     allowControl = false;
     hostPaused = false;
@@ -793,6 +809,14 @@
       if (!pc || data?.sessionId !== sessionId || !data?.sdp) return;
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+        while (pendingIceCandidates.length > 0 && pc) {
+          const candidate = pendingIceCandidates.shift();
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+          } catch {
+            // ignore stale candidates
+          }
+        }
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         socket.emit('webrtc:answer', {
@@ -805,7 +829,13 @@
     });
 
     socket.on('webrtc:ice-candidate', async (data) => {
-      if (!pc || data?.sessionId !== sessionId || !data?.candidate) return;
+      if (data?.sessionId !== sessionId || !data?.candidate) return;
+      if (!pc || !pc.remoteDescription || !pc.remoteDescription.type) {
+        if (pendingIceCandidates.length < 64) {
+          pendingIceCandidates.push(data.candidate);
+        }
+        return;
+      }
       try {
         await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
       } catch {
@@ -1224,7 +1254,7 @@
       stageVp.classList.remove('drop-active');
       if (sessionId && e.dataTransfer?.files?.length) {
         e.preventDefault();
-        $('fileDrawer').classList.remove('hidden');
+        $('remoteStage').classList.add('drawer-open');
         enqueueBrowserFiles(e.dataTransfer.files);
       }
     });
@@ -1257,6 +1287,9 @@
 
     $('btnCancel').addEventListener('click', () => {
       awaitingApproval = false;
+      if (socket?.connected) {
+        socket.emit('controller:cancel-request');
+      }
       setStatus('Request cancelled.');
       updateStageUI();
     });

@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node src/index.js",
     "icons": "node scripts/generate-pwa-icons.js",
+    "check-turn": "node scripts/verify-turn.js",
     "test": "node --test test/signaling.test.js"
   },
   "dependencies": {

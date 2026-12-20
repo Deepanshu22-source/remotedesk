@@ -59,6 +59,10 @@
           .catch((err) => this.onError({ message: err?.message || 'File receive error' }));
       };
 
+      this.channel.addEventListener('open', () => {
+        this._drainQueue();
+      });
+
       this.channel.onclose = () => {
         this.closed = true;
         if (this.currentReceive) {

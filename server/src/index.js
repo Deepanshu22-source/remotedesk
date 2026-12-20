@@ -26,6 +26,34 @@ function getLanAddresses() {
   return [...preferred, ...others];
 }
 
+function loadEnvFileIfPresent(envPath = path.join(__dirname, '..', '.env')) {
+  if (!fs.existsSync(envPath)) return false;
+  try {
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const cleaned = line.startsWith('export ') ? line.slice(7).trim() : line;
+      const eq = cleaned.indexOf('=');
+      if (eq <= 0) continue;
+      const key = cleaned.slice(0, eq).trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+      if (process.env[key] !== undefined) continue;
+      let val = cleaned.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      process.env[key] = val;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getClientIp(socket) {
   const forwarded = socket.handshake.headers['x-forwarded-for'];
   if (typeof forwarded === 'string' && forwarded.length > 0) {
@@ -48,6 +76,20 @@ function createSignalingServer(options = {}) {
   });
 
   const rooms = new RoomManager(options.rateLimiter);
+  const ipSocketCounts = new Map();
+  const maxSocketsPerIp = Number(options.maxSocketsPerIp || process.env.MAX_SOCKETS_PER_IP) || 30;
+  const pruneTimer = setInterval(() => {
+    const { expiredRequests } = rooms.pruneStale();
+    for (const req of expiredRequests) {
+      io.to(req.hostSocketId).emit('host:request-cancelled', { requestId: req.requestId });
+      io.to(req.controllerSocketId).emit('controller:rejected', {
+        requestId: req.requestId,
+        reason: 'Connection request timed out',
+      });
+    }
+  }, 30_000);
+  pruneTimer.unref?.();
+  httpServer.on('close', () => clearInterval(pruneTimer));
 
   app.get('/health', (_req, res) => {
     res.json({
@@ -112,6 +154,13 @@ function createSignalingServer(options = {}) {
 
   io.on('connection', (socket) => {
     const clientIp = getClientIp(socket);
+    const activeForIp = ipSocketCounts.get(clientIp) || 0;
+    if (activeForIp >= maxSocketsPerIp) {
+      socket.emit('connect_error_msg', { error: 'Too many simultaneous connections from your network.' });
+      socket.disconnect(true);
+      return;
+    }
+    ipSocketCounts.set(clientIp, activeForIp + 1);
 
     socket.on('host:register', (payload, ack) => {
       const result = rooms.registerHost(socket.id, payload);
@@ -133,7 +182,8 @@ function createSignalingServer(options = {}) {
       if (typeof ack === 'function') ack({ ok: true, registered });
     });
 
-    socket.on('host:unregister', (ack) => {
+    socket.on('host:unregister', (payloadOrAck, maybeAck) => {
+      const ack = typeof payloadOrAck === 'function' ? payloadOrAck : maybeAck;
       const events = rooms.unregisterSocket(socket.id);
       if (events.endedSession) {
         io.to(events.endedSession.peerSocketId).emit('session:ended', {
@@ -162,6 +212,11 @@ function createSignalingServer(options = {}) {
       if (result.autoApproved) {
         const { session, host, controllerName, supersededRequests } = result;
         const { iceServers } = await resolveIceServers(options.iceEnv || process.env);
+
+        if (!rooms.sessions.has(session.sessionId)) {
+          if (typeof ack === 'function') ack({ ok: false, error: 'Session closed during handshake' });
+          return;
+        }
 
         io.to(session.hostSocketId).emit('session:approved', {
           sessionId: session.sessionId,
@@ -212,6 +267,19 @@ function createSignalingServer(options = {}) {
       }
     });
 
+    socket.on('controller:cancel-request', (payloadOrAck, maybeAck) => {
+      const ack = typeof payloadOrAck === 'function' ? payloadOrAck : maybeAck;
+      const cancelled = rooms.cancelPendingByController(socket.id);
+      for (const req of cancelled) {
+        io.to(req.hostSocketId).emit('host:request-cancelled', {
+          requestId: req.requestId,
+        });
+      }
+      if (typeof ack === 'function') {
+        ack({ ok: true, cancelled: cancelled.length });
+      }
+    });
+
     socket.on('host:respond-request', async (payload, ack) => {
       const result = rooms.respondRequest(socket.id, payload);
       if (!result.ok) {
@@ -230,6 +298,11 @@ function createSignalingServer(options = {}) {
 
       const { session, request, supersededRequests } = result;
       const { iceServers } = await resolveIceServers(options.iceEnv || process.env);
+
+      if (!rooms.sessions.has(session.sessionId)) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Session closed during handshake' });
+        return;
+      }
 
       io.to(session.hostSocketId).emit('session:approved', {
         sessionId: session.sessionId,
@@ -309,6 +382,10 @@ function createSignalingServer(options = {}) {
     });
 
     socket.on('disconnect', () => {
+      const count = ipSocketCounts.get(clientIp) || 1;
+      if (count <= 1) ipSocketCounts.delete(clientIp);
+      else ipSocketCounts.set(clientIp, count - 1);
+
       const events = rooms.unregisterSocket(socket.id);
       if (events.endedSession) {
         io.to(events.endedSession.peerSocketId).emit('session:ended', {
@@ -336,11 +413,13 @@ function createSignalingServer(options = {}) {
 }
 
 if (require.main === module) {
+  loadEnvFileIfPresent();
   const port = Number(process.env.PORT) || 4000;
   const host = process.env.BIND_HOST || '0.0.0.0';
   const { httpServer } = createSignalingServer();
   httpServer.listen(port, host, () => {
     console.log(`RemoteDesk signaling server listening on http://localhost:${port}`);
+    console.log(`TURN relay mode: ${getTurnProviderName(process.env)}`);
     const lanIps = getLanAddresses();
     for (const ip of lanIps) {
       console.log(`Mobile / LAN controller URL: http://${ip}:${port}`);
@@ -348,4 +427,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createSignalingServer, getLanAddresses };
+module.exports = { createSignalingServer, getLanAddresses, loadEnvFileIfPresent };

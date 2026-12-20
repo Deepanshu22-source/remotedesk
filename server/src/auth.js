@@ -132,6 +132,14 @@ class RateLimiter {
     this.entries.delete(this._key(ip, deviceId));
   }
 
+  sweep(now = Date.now()) {
+    for (const [key, entry] of this.entries.entries()) {
+      if (!this._prune(entry, now)) {
+        this.entries.delete(key);
+      }
+    }
+  }
+
   clear() {
     this.entries.clear();
   }

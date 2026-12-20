@@ -3,7 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const MAX_FILE_BYTES = 500 * 1024 * 1024; // 500 MB default limit
+const MAX_CONCURRENT_TRANSFERS = 5;
 const UNSAFE_NAME_RE = /[<>:"/\\|?*\x00-\x1F]/g;
+const WIN_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
 /**
  * Strips any directory components and unsafe filesystem characters from a remote filename.
@@ -15,6 +17,9 @@ function sanitizeFileName(rawName) {
   base = base.replace(UNSAFE_NAME_RE, '_').replace(/^[.\s]+|[.\s]+$/g, '');
   if (!base || base === '.' || base === '..') {
     return 'received-file';
+  }
+  if (WIN_RESERVED_NAME_RE.test(base)) {
+    base = `_${base}`;
   }
   if (base.length > 180) {
     const ext = path.extname(base).slice(0, 24);
@@ -76,6 +81,8 @@ class FileReceiver {
     }
     if (this.active.has(id)) {
       this.abort(id);
+    } else if (this.active.size >= MAX_CONCURRENT_TRANSFERS) {
+      return { ok: false, error: 'Too many concurrent file transfers' };
     }
 
     fs.mkdirSync(this.baseDir, { recursive: true });

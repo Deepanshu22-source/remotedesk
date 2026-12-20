@@ -25,6 +25,12 @@ class RoomManager {
     this.socketToSession = new Map();
 
     this.rateLimiter = new RateLimiter(rateLimiterOptions);
+    // Global per-IP limiter prevents enumerating active 9-digit Device IDs.
+    this.ipLookupLimiter = new RateLimiter({
+      maxFailures: 25,
+      windowMs: 60_000,
+      blockMs: 60_000,
+    });
   }
 
   _allocateUniqueDeviceId(preferred) {
@@ -130,6 +136,17 @@ class RoomManager {
       return { ok: false, code: 'INVALID_ID', error: 'Invalid Device ID format (expected XXX-XXX-XXX)' };
     }
 
+    const ipLimit = this.ipLookupLimiter.check(clientIp, '__lookup__');
+    if (!ipLimit.allowed) {
+      const waitSec = Math.ceil(ipLimit.retryAfterMs / 1000);
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: `Too many connection attempts from this network. Try again in ${waitSec}s.`,
+        retryAfterMs: ipLimit.retryAfterMs,
+      };
+    }
+
     const limit = this.rateLimiter.check(clientIp, deviceId);
     if (!limit.allowed) {
       const waitSec = Math.ceil(limit.retryAfterMs / 1000);
@@ -143,6 +160,7 @@ class RoomManager {
 
     const host = this.hosts.get(deviceId);
     if (!host) {
+      this.ipLookupLimiter.recordFailure(clientIp, '__lookup__');
       return { ok: false, code: 'HOST_NOT_FOUND', error: 'Host is offline or Device ID not found' };
     }
 
@@ -159,6 +177,7 @@ class RoomManager {
     );
 
     if (!pinMatch && !unattendedMatch) {
+      this.ipLookupLimiter.recordFailure(clientIp, '__lookup__');
       const result = this.rateLimiter.recordFailure(clientIp, deviceId);
       if (result.blocked) {
         const waitSec = Math.ceil(result.retryAfterMs / 1000);
@@ -391,6 +410,34 @@ class RoomManager {
     }
 
     return events;
+  }
+
+  cancelPendingByController(controllerSocketId) {
+    const cancelled = [];
+    for (const [reqId, req] of this.pendingRequests.entries()) {
+      if (req.controllerSocketId === controllerSocketId) {
+        this.pendingRequests.delete(reqId);
+        const host = this.hosts.get(req.deviceId);
+        if (host) host.pendingRequestIds.delete(reqId);
+        cancelled.push(req);
+      }
+    }
+    return cancelled;
+  }
+
+  pruneStale(now = Date.now(), maxAgeMs = 120_000) {
+    this.rateLimiter.sweep(now);
+    this.ipLookupLimiter.sweep(now);
+    const expiredRequests = [];
+    for (const [reqId, req] of this.pendingRequests.entries()) {
+      if (now - req.createdAt > maxAgeMs) {
+        this.pendingRequests.delete(reqId);
+        const host = this.hosts.get(req.deviceId);
+        if (host) host.pendingRequestIds.delete(reqId);
+        expiredRequests.push(req);
+      }
+    }
+    return { expiredRequests };
   }
 
   getStats() {

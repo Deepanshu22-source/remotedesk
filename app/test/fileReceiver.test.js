@@ -86,4 +86,20 @@ describe('FileReceiver safety & streaming', () => {
 
     assert.deepEqual(fs.readdirSync(dir), []);
   });
+
+  it('prefixes Windows reserved device names and limits concurrent transfers', () => {
+    assert.equal(sanitizeFileName('CON.txt'), '_CON.txt');
+    assert.equal(sanitizeFileName('NUL'), '_NUL');
+    assert.equal(sanitizeFileName('COM1.log'), '_COM1.log');
+
+    const dir = makeTempDir();
+    const rx = new FileReceiver({ baseDir: dir });
+    for (let i = 1; i <= 5; i++) {
+      assert.equal(rx.begin({ id: `c${i}`, name: `f${i}.bin`, size: 4 }).ok, true);
+    }
+    const sixth = rx.begin({ id: 'c6', name: 'f6.bin', size: 4 });
+    assert.equal(sixth.ok, false);
+    assert.match(sixth.error, /Too many concurrent/i);
+    rx.abortAll();
+  });
 });

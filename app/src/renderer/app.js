@@ -220,6 +220,28 @@
     $('serverStatusText').textContent = label || (online ? 'Online' : 'Offline');
   }
 
+  async function refreshTurnRelayStatus(baseUrl) {
+    const el = $('turnRelayStatusHint');
+    if (!el || !baseUrl) return;
+    try {
+      const apiUrl = `${String(baseUrl).replace(/\/+$/, '')}/api/info`;
+      const res = await fetch(apiUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const info = await res.json();
+      const provider = info?.turnProvider || 'stun-only';
+      const labels = {
+        cloudflare: 'Relay status: Cloudflare TURN active (global 4G/5G ready)',
+        metered: 'Relay status: Metered TURN active (global 4G/5G ready)',
+        'coturn-hmac': 'Relay status: Self-hosted Coturn (HMAC) active',
+        'static-turn': 'Relay status: Static TURN relay active',
+        'stun-only': 'Relay status: STUN-only (set CLOUDFLARE_TURN_KEY_ID on server for 4G/5G)',
+      };
+      el.textContent = labels[provider] || `Relay status: ${provider}`;
+    } catch {
+      el.textContent = 'Relay status: Unavailable (server offline)';
+    }
+  }
+
   async function refreshPermissions() {
     const status = await window.remoteDesk.getPermissions();
     if (status.platform !== 'darwin') {
@@ -465,6 +487,7 @@
 
     socket.on('connect', () => {
       setServerStatus(true, 'Online');
+      refreshTurnRelayStatus(url);
       if (!appInfo?.isSmoke && !didAutoStartHosting && settings?.autoStartHosting === 'true' && !hostSession?.getState().isHosting) {
         didAutoStartHosting = true;
         hostSession.startHosting(settings.deviceId).then(async (st) => {
@@ -514,8 +537,16 @@
       }
     });
 
-    socket.on('disconnect', () => setServerStatus(false, 'Offline'));
-    socket.on('connect_error', () => setServerStatus(false, 'Unreachable'));
+    socket.on('disconnect', () => {
+      setServerStatus(false, 'Offline');
+      const el = $('turnRelayStatusHint');
+      if (el) el.textContent = 'Relay status: Offline';
+    });
+    socket.on('connect_error', () => {
+      setServerStatus(false, 'Unreachable');
+      const el = $('turnRelayStatusHint');
+      if (el) el.textContent = 'Relay status: Server unreachable';
+    });
 
     if (hostSession) hostSession.setSocket(socket);
     if (controllerSession) controllerSession.setSocket(socket);

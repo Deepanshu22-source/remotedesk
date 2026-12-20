@@ -8,13 +8,22 @@
   function mergeIceServers(localServers, serverServers) {
     const out = [];
     const seen = new Set();
+    const blockedPort53 = /:53(\?|$|\/)/i;
     const all = [...(Array.isArray(serverServers) ? serverServers : []), ...(Array.isArray(localServers) ? localServers : [])];
     for (const s of all) {
       if (!s || !s.urls) continue;
-      const key = `${Array.isArray(s.urls) ? s.urls.join(',') : s.urls}|${s.username || ''}`;
+      const rawUrls = Array.isArray(s.urls) ? s.urls : [s.urls];
+      const cleanUrls = rawUrls
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => u && !blockedPort53.test(u));
+      if (cleanUrls.length === 0) continue;
+      const key = `${cleanUrls.join(',')}|${s.username || ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push(s);
+      const entry = { urls: cleanUrls.length === 1 ? cleanUrls[0] : cleanUrls };
+      if (s.username !== undefined) entry.username = s.username;
+      if (s.credential !== undefined) entry.credential = s.credential;
+      out.push(entry);
     }
     return out.length > 0 ? out : [{ urls: 'stun:stun.l.google.com:19302' }];
   }
@@ -38,6 +47,7 @@
       this.awaitingApproval = false;
 
       this.pc = null;
+      this.pendingIceCandidates = [];
       this.dataChannel = null;
       this.fileTransfer = null;
       this.statsTimer = null;
@@ -61,6 +71,7 @@
     }
 
     setSocket(socket) {
+      if (this.socket === socket) return;
       this.socket = socket;
       this._bindSocketEvents();
     }
@@ -101,6 +112,14 @@
         if (!this.pc || data?.sessionId !== this.sessionId || !data?.sdp) return;
         try {
           await this.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          while (this.pendingIceCandidates.length > 0 && this.pc) {
+            const candidate = this.pendingIceCandidates.shift();
+            try {
+              await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
+            } catch {
+              // ignore stale candidates
+            }
+          }
           const answer = await this.pc.createAnswer();
           await this.pc.setLocalDescription(answer);
           this.socket.emit('webrtc:answer', {
@@ -113,7 +132,13 @@
       });
 
       this.socket.on('webrtc:ice-candidate', async (data) => {
-        if (!this.pc || data?.sessionId !== this.sessionId || !data?.candidate) return;
+        if (data?.sessionId !== this.sessionId || !data?.candidate) return;
+        if (!this.pc || !this.pc.remoteDescription || !this.pc.remoteDescription.type) {
+          if (this.pendingIceCandidates.length < 64) {
+            this.pendingIceCandidates.push(data.candidate);
+          }
+          return;
+        }
         try {
           await this.pc.addIceCandidate(new RTCIceCandidate(data.candidate));
         } catch {
@@ -289,6 +314,9 @@
 
     cancelRequest() {
       this.awaitingApproval = false;
+      if (this.socket?.connected) {
+        this.socket.emit('controller:cancel-request');
+      }
       this.onEvent('cancelled');
     }
 
@@ -539,6 +567,7 @@
       this.hostPlatform = 'unknown';
       this.swapCtrlMeta = false;
       this.sessionIceServers = null;
+      this.pendingIceCandidates = [];
       this.allowControl = false;
       this.hostPaused = false;
       this.awaitingApproval = false;

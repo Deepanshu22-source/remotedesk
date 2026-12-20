@@ -128,6 +128,7 @@ let tray = null;
 let isQuitting = false;
 let selectedSource = null;
 let hostState = {
+  hosting: false,
   active: false,
   allowControl: false,
   paused: false,
@@ -265,6 +266,8 @@ function updateTrayUI() {
     tooltip = hostState.paused
       ? `RemoteDesk — Paused (${hostState.peerName || 'Peer'})`
       : `RemoteDesk — Connected (Live: ${hostState.peerName || 'Peer'})`;
+  } else if (hostState.hosting) {
+    tooltip = 'RemoteDesk — Hosting (Waiting for Peer)';
   }
   tray.setToolTip(tooltip);
 
@@ -274,7 +277,9 @@ function updateTrayUI() {
         ? hostState.paused
           ? `Paused — ${hostState.peerName || 'Remote Peer'}`
           : `Connected (Live) — ${hostState.peerName || 'Remote Peer'}`
-        : 'RemoteDesk — Ready (No Active Session)',
+        : hostState.hosting
+          ? 'RemoteDesk — Hosting (Waiting for Peer)'
+          : 'RemoteDesk — Ready (No Active Session)',
       enabled: false,
     },
     { type: 'separator' },
@@ -393,7 +398,7 @@ function createMainWindow() {
     minHeight: 620,
     show: !IS_SMOKE,
     title: 'RemoteDesk',
-    backgroundColor: '#0b1120',
+    backgroundColor: '#202124',
     icon: path.join(ASSETS_DIR, 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -410,8 +415,8 @@ function createMainWindow() {
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
   mainWindow.on('close', (event) => {
-    if (!isQuitting && !IS_SMOKE && hostState.active) {
-      // Keep running visibly in menu bar/tray while a session is active so Host can always pause/disconnect.
+    if (!isQuitting && !IS_SMOKE && (hostState.active || hostState.hosting)) {
+      // Keep running visibly in menu bar/tray while hosting or in an active session.
       event.preventDefault();
       mainWindow.hide();
     }
@@ -460,7 +465,7 @@ function registerIpcHandlers() {
         width: 180,
         color: {
           dark: '#e8eefb',
-          light: '#0b1120',
+          light: '#202124',
         },
       });
     } catch {
@@ -618,6 +623,7 @@ function registerIpcHandlers() {
     const wasActive = hostState.active;
     const isWindowShare = selectedSource?.kind === 'window';
     hostState = {
+      hosting: Boolean(next?.hosting),
       active: Boolean(next?.active),
       // Single-window sharing is always strictly view-only.
       allowControl: Boolean(next?.allowControl) && !isWindowShare,

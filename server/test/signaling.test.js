@@ -2,7 +2,7 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { io: ioClient } = require('socket.io-client');
 const { createSignalingServer } = require('../src/index');
-const { resolveIceServers, getTurnProviderName } = require('../src/ice');
+const { resolveIceServers, getTurnProviderName, sanitizeIceServers, resolveTurnTtlSeconds } = require('../src/ice');
 
 function connectClient(url) {
   return new Promise((resolve, reject) => {
@@ -390,5 +390,94 @@ describe('RemoteDesk signaling server', () => {
     const body = await res.json();
     assert.equal(body.mobileUrl, 'https://remotedesk.example.com/?id=123-456-789');
     assert.ok(body.qrDataUrl.startsWith('data:image/png;base64,'));
+  });
+
+  it('sanitizes restricted port :53 ICE URLs and clamps TURN TTL seconds', () => {
+    const cleaned = sanitizeIceServers([
+      {
+        urls: [
+          'stun:stun.cloudflare.com:53',
+          'stun:stun.cloudflare.com:3478',
+          'turn:turn.cloudflare.com:53?transport=udp',
+          'turn:turn.cloudflare.com:3478?transport=udp',
+          'turns:turn.cloudflare.com:5349?transport=tcp',
+          'turns:turn.cloudflare.com:443?transport=tcp',
+        ],
+        username: 'u',
+        credential: 'p',
+      },
+      { urls: 'stun:blocked.example.com:53' },
+      // Duplicate entry should be deduplicated
+      { urls: 'stun:stun.cloudflare.com:3478', username: 'u', credential: 'p' },
+    ]);
+
+    assert.equal(cleaned.length, 2);
+    assert.deepEqual(cleaned[0].urls, [
+      'stun:stun.cloudflare.com:3478',
+      'turn:turn.cloudflare.com:3478?transport=udp',
+      'turns:turn.cloudflare.com:5349?transport=tcp',
+      'turns:turn.cloudflare.com:443?transport=tcp',
+    ]);
+    assert.equal(cleaned[1].urls, 'stun:stun.cloudflare.com:3478');
+
+    assert.equal(resolveTurnTtlSeconds({}), 7200);
+    assert.equal(resolveTurnTtlSeconds({ TURN_TTL_SECONDS: '60' }), 300);
+    assert.equal(resolveTurnTtlSeconds({ TURN_TTL_SECONDS: '999999' }), 86400);
+    assert.equal(resolveTurnTtlSeconds({ TURN_TTL_SECONDS: '3600' }), 3600);
+  });
+
+  it('cancels pending requests on controller:cancel-request and notifies the Host', async () => {
+    const host = await connectClient(baseUrl);
+    const controller = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '998877',
+        hostName: 'Cancel Test Host',
+      });
+
+      const incomingP = waitForEvent(host, 'host:incoming-request');
+      await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        pin: '998877',
+        controllerName: 'Caller',
+      });
+      const incoming = await incomingP;
+
+      const cancelledP = waitForEvent(host, 'host:request-cancelled');
+      const cancelAck = await emitAck(controller, 'controller:cancel-request');
+      assert.equal(cancelAck.ok, true);
+      assert.equal(cancelAck.cancelled, 1);
+
+      const cancelled = await cancelledP;
+      assert.equal(cancelled.requestId, incoming.requestId);
+    } finally {
+      host.disconnect();
+      controller.disconnect();
+    }
+  });
+
+  it('expires stale pending requests via pruneStale', async () => {
+    const host = await connectClient(baseUrl);
+    const controller = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '554433',
+        hostName: 'Expiry Test Host',
+      });
+      await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        pin: '554433',
+        controllerName: 'Idle Caller',
+      });
+      assert.equal(srv.rooms.getStats().pendingRequests, 1);
+
+      const future = Date.now() + 180_000;
+      const { expiredRequests } = srv.rooms.pruneStale(future, 120_000);
+      assert.equal(expiredRequests.length, 1);
+      assert.equal(srv.rooms.getStats().pendingRequests, 0);
+    } finally {
+      host.disconnect();
+      controller.disconnect();
+    }
   });
 });
