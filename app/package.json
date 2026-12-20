@@ -10,8 +10,8 @@
     "build:mac-helper": "node scripts/build-mac-helper.js",
     "test": "node --test test/*.test.js",
     "smoke": "node test/smoke.js",
-    "dist:mac": "npm run build:mac-helper && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
-    "dist:win": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win --x64"
+    "dist:mac": "npm run build:mac-helper && node scripts/run-dist.js --mac",
+    "dist:win": "node scripts/run-dist.js --win --x64"
   },
   "dependencies": {
     "@nut-tree-fork/nut-js": "^4.2.6",

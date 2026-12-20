@@ -111,8 +111,13 @@ jobs:
       - name: Prepare stable release asset names
         run: |
           mkdir -p release-assets
-          cp artifacts/RemoteDesk-macOS-dmg/*.dmg release-assets/RemoteDesk-Mac.dmg
-          cp artifacts/RemoteDesk-Windows-exe/*.exe release-assets/RemoteDesk-Windows-Setup.exe
+          DMG_FILE="$(find artifacts/RemoteDesk-macOS-dmg -name '*.dmg' | head -n 1)"
+          EXE_FILE="$(find artifacts/RemoteDesk-Windows-exe -name '*.exe' ! -iname '*uninstaller*' | head -n 1)"
+          test -n "$DMG_FILE"
+          test -n "$EXE_FILE"
+          cp "$DMG_FILE" release-assets/RemoteDesk-Mac.dmg
+          cp "$EXE_FILE" release-assets/RemoteDesk-Windows-Setup.exe
+          ls -lh release-assets/
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
