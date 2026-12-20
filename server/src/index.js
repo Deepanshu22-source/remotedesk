@@ -100,7 +100,7 @@ function createSignalingServer(options = {}) {
   });
 
   const desktopRendererDir = path.join(__dirname, '..', '..', 'app', 'src', 'renderer');
-  const hasDesktopPreview = fs.existsSync(desktopRendererDir);
+  const hasDesktopPreview = process.env.NODE_ENV !== 'production' && fs.existsSync(desktopRendererDir);
   const repoReleasesUrl =
     process.env.PUBLIC_RELEASES_URL || 'https://github.com/Deepanshu22-source/remotedesk/releases/latest';
   const defaultMacDownloadUrl =
