@@ -40,7 +40,9 @@
     return String(str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function addLog(message) {
@@ -1082,7 +1084,7 @@
           $('stageStats').textContent = '— FPS · — ms';
         } else if (eventName === 'stats') {
           const fpsText = payload.fps != null ? `${payload.fps} FPS` : '— FPS';
-          const rttText = payload.rttMs != null ? `${payload.rttMs} ms` : '— ms';
+          const rttText = payload.rttMs != null ? `${payload.rttMs} ms` : (payload.usingFallback ? 'Relay' : '— ms');
           $('stageStats').textContent = `${fpsText} · ${rttText}`;
           return;
         } else if (eventName === 'error') {

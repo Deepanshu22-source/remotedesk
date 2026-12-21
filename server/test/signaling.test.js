@@ -241,6 +241,10 @@ describe('RemoteDesk signaling server', () => {
   it('serves the Android Mobile Web / PWA controller static assets and /api/info', async () => {
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
+    assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(htmlRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(htmlRes.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(htmlRes.headers.get('content-security-policy') || '', /default-src 'self'/);
     const html = await htmlRes.text();
     assert.match(html, /RemoteDesk/);
     assert.match(html, /\/socket\.io\/socket\.io\.js/);
@@ -526,17 +530,24 @@ describe('RemoteDesk signaling server', () => {
       const ack = await ackP;
       assert.equal(ack.seq, 1);
 
-      let outsiderDelivered = false;
-      host.once('webrtc:fallback-control', (d) => {
-        if (d?.payload?.type === 'evil') outsiderDelivered = true;
-      });
+      // Outsider, array, and oversized control payloads must be rejected.
+      let badCtrlDelivered = false;
+      const badCtrlListener = (d) => {
+        if (Array.isArray(d?.payload) || d?.payload?.type === 'evil' || d?.payload?.type === 'huge') {
+          badCtrlDelivered = true;
+        }
+      };
+      host.on('webrtc:fallback-control', badCtrlListener);
       outsider.emit('webrtc:fallback-control', { sessionId, payload: { type: 'evil' } });
+      controller.emit('webrtc:fallback-control', { sessionId, payload: ['not-an-object'] });
+      controller.emit('webrtc:fallback-control', { sessionId, payload: { type: 'huge', text: 'x'.repeat(140_000) } });
 
       const ctrlP = waitForEvent(host, 'webrtc:fallback-control');
       controller.emit('webrtc:fallback-control', { sessionId, payload: { type: 'click', button: 0, x: 0.5, y: 0.5 } });
       const ctrl = await ctrlP;
+      host.off('webrtc:fallback-control', badCtrlListener);
       assert.equal(ctrl.payload.type, 'click');
-      assert.equal(outsiderDelivered, false);
+      assert.equal(badCtrlDelivered, false);
     } finally {
       host.disconnect();
       controller.disconnect();

@@ -111,6 +111,7 @@
       this.micStream = null;
       this.micTrack = null;
       this.micEnabled = false;
+      this.micToggling = false;
       this.speakerMuted = false;
       this.peerListening = false;
       this.peerMicEnabled = false;
@@ -528,17 +529,19 @@
           if (!this.incomingAudioStream.getTracks().includes(event.track)) {
             this.incomingAudioStream.addTrack(event.track);
           }
-          if (this.hostIncomingAudioEl) {
-            if (this.hostIncomingAudioEl.srcObject !== this.incomingAudioStream) {
-              this.hostIncomingAudioEl.srcObject = this.incomingAudioStream;
+          const incomingEl = this._getIncomingAudioEl();
+          if (incomingEl) {
+            if (incomingEl.srcObject !== this.incomingAudioStream) {
+              incomingEl.srcObject = this.incomingAudioStream;
             }
-            this.hostIncomingAudioEl.muted = this.speakerMuted;
-            this.hostIncomingAudioEl.play().catch(() => {});
+            incomingEl.muted = this.speakerMuted;
+            incomingEl.play().catch(() => {});
           }
           event.track.addEventListener('unmute', () => {
-            if (this.hostIncomingAudioEl) {
-              this.hostIncomingAudioEl.muted = this.speakerMuted;
-              this.hostIncomingAudioEl.play().catch(() => {});
+            const el = this._getIncomingAudioEl();
+            if (el) {
+              el.muted = this.speakerMuted;
+              el.play().catch(() => {});
             }
           });
           this._startIncomingVoiceMonitor(this.incomingAudioStream);
@@ -1116,113 +1119,127 @@
       this.onEvent('session-updated', this.getState());
     }
 
+    _getIncomingAudioEl() {
+      if (!this.hostIncomingAudioEl) {
+        this.hostIncomingAudioEl = document.getElementById('hostIncomingAudio');
+      }
+      return this.hostIncomingAudioEl;
+    }
+
     async toggleMic() {
       if (!this.sessionId) return { ok: false, error: 'No active session' };
-      if (this.micEnabled || this.micStream) {
-        this.micEnabled = false;
-        if (this.micSourceNode) {
-          try { this.micSourceNode.disconnect(); } catch { /* noop */ }
-          this.micSourceNode = null;
-        }
-        if (this.micStream) {
-          for (const t of this.micStream.getTracks()) {
-            try { t.stop(); } catch { /* noop */ }
-          }
-          this.micStream = null;
-        }
-        this.micTrack = null;
-        this._applyHostAudioGains();
-        this._broadcastAudioStatus();
-        this.onLog('Host microphone turned OFF.');
-        this.onEvent('session-updated', this.getState());
-        return { ok: true, enabled: false };
-      }
-
-      if (window.remoteDesk?.requestMicAccess) {
-        const perm = await window.remoteDesk.requestMicAccess();
-        if (!perm?.granted) {
-          const msg = perm?.status === 'denied' || perm?.status === 'restricted'
-            ? 'Microphone permission denied. Allow RemoteDesk in System Settings → Privacy & Security → Microphone.'
-            : 'Microphone permission was not granted.';
-          this.onLog(msg);
-          return { ok: false, error: msg, status: perm?.status };
-        }
-      }
-
-      const activeSessionId = this.sessionId;
-      let stream = null;
+      if (this.micToggling) return { ok: false, error: 'Microphone toggle in progress' };
+      this.micToggling = true;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: false,
-        });
-      } catch (err) {
-        const msg = `Could not access microphone: ${err.message}`;
-        this.onLog(msg);
-        return { ok: false, error: msg };
-      }
-
-      if (!this.sessionId || this.sessionId !== activeSessionId) {
-        for (const t of stream.getTracks()) {
-          try { t.stop(); } catch { /* noop */ }
-        }
-        return { ok: false, error: 'Session ended' };
-      }
-
-      this.micStream = stream;
-      this.micTrack = stream.getAudioTracks()[0] || null;
-      if (!this.micTrack) {
-        for (const t of stream.getTracks()) t.stop();
-        this.micStream = null;
-        return { ok: false, error: 'No microphone track available' };
-      }
-
-      this.micTrack.addEventListener('ended', () => {
-        if (this.micEnabled && this.micStream === stream) {
+        if (this.micEnabled || this.micStream) {
           this.micEnabled = false;
-          this.micTrack = null;
-          this.micStream = null;
           if (this.micSourceNode) {
             try { this.micSourceNode.disconnect(); } catch { /* noop */ }
             this.micSourceNode = null;
           }
+          if (this.micStream) {
+            for (const t of this.micStream.getTracks()) {
+              try { t.stop(); } catch { /* noop */ }
+            }
+            this.micStream = null;
+          }
+          this.micTrack = null;
           this._applyHostAudioGains();
           this._broadcastAudioStatus();
-          this.onLog('Host microphone disconnected — turned OFF.');
+          this.onLog('Host microphone turned OFF.');
           this.onEvent('session-updated', this.getState());
+          return { ok: true, enabled: false };
         }
-      });
 
-      if (this.mixAudioCtx && this.micGainNode) {
-        if (this.mixAudioCtx.state === 'suspended') {
-          this.mixAudioCtx.resume().catch(() => {});
+        if (window.remoteDesk?.requestMicAccess) {
+          const perm = await window.remoteDesk.requestMicAccess();
+          if (!perm?.granted) {
+            const msg = perm?.status === 'denied' || perm?.status === 'restricted'
+              ? 'Microphone permission denied. Allow RemoteDesk in System Settings → Privacy & Security → Microphone.'
+              : 'Microphone permission was not granted.';
+            this.onLog(msg);
+            return { ok: false, error: msg, status: perm?.status };
+          }
         }
-        if (this.micSourceNode) {
-          try { this.micSourceNode.disconnect(); } catch { /* noop */ }
+
+        const activeSessionId = this.sessionId;
+        let stream = null;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+            video: false,
+          });
+        } catch (err) {
+          const msg = `Could not access microphone: ${err.message}`;
+          this.onLog(msg);
+          return { ok: false, error: msg };
         }
-        this.micSourceNode = this.mixAudioCtx.createMediaStreamSource(stream);
-        this.micSourceNode.connect(this.micGainNode);
+
+        if (!this.sessionId || this.sessionId !== activeSessionId) {
+          for (const t of stream.getTracks()) {
+            try { t.stop(); } catch { /* noop */ }
+          }
+          return { ok: false, error: 'Session ended' };
+        }
+
+        this.micStream = stream;
+        this.micTrack = stream.getAudioTracks()[0] || null;
+        if (!this.micTrack) {
+          for (const t of stream.getTracks()) t.stop();
+          this.micStream = null;
+          return { ok: false, error: 'No microphone track available' };
+        }
+
+        this.micTrack.addEventListener('ended', () => {
+          if (this.micEnabled && this.micStream === stream) {
+            this.micEnabled = false;
+            this.micTrack = null;
+            this.micStream = null;
+            if (this.micSourceNode) {
+              try { this.micSourceNode.disconnect(); } catch { /* noop */ }
+              this.micSourceNode = null;
+            }
+            this._applyHostAudioGains();
+            this._broadcastAudioStatus();
+            this.onLog('Host microphone disconnected — turned OFF.');
+            this.onEvent('session-updated', this.getState());
+          }
+        });
+
+        if (this.mixAudioCtx && this.micGainNode) {
+          if (this.mixAudioCtx.state === 'suspended') {
+            this.mixAudioCtx.resume().catch(() => {});
+          }
+          if (this.micSourceNode) {
+            try { this.micSourceNode.disconnect(); } catch { /* noop */ }
+          }
+          this.micSourceNode = this.mixAudioCtx.createMediaStreamSource(stream);
+          this.micSourceNode.connect(this.micGainNode);
+        }
+
+        this.micEnabled = true;
+        this._applyHostAudioGains();
+        this._broadcastAudioStatus();
+        this.onLog('Host microphone turned ON (live).');
+        this.onEvent('session-updated', this.getState());
+        return { ok: true, enabled: true };
+      } finally {
+        this.micToggling = false;
       }
-
-      this.micEnabled = true;
-      this._applyHostAudioGains();
-      this._broadcastAudioStatus();
-      this.onLog('Host microphone turned ON (live).');
-      this.onEvent('session-updated', this.getState());
-      return { ok: true, enabled: true };
     }
 
     toggleSpeaker() {
       if (!this.sessionId) return;
       this.speakerMuted = !this.speakerMuted;
-      if (this.hostIncomingAudioEl) {
-        this.hostIncomingAudioEl.muted = this.speakerMuted;
+      const incomingEl = this._getIncomingAudioEl();
+      if (incomingEl) {
+        incomingEl.muted = this.speakerMuted;
         if (!this.speakerMuted) {
-          this.hostIncomingAudioEl.play().catch(() => {});
+          incomingEl.play().catch(() => {});
         }
       }
       this.relayPlayer?.setMuted(this.speakerMuted);
@@ -1320,6 +1337,7 @@
       this.lastHostClipboard = '';
       this.systemAudioMuted = false;
       this.micEnabled = false;
+      this.micToggling = false;
       this.speakerMuted = false;
       this.peerListening = false;
       this.peerMicEnabled = false;
@@ -1363,9 +1381,10 @@
         this.mixAudioCtx = null;
       }
       this.incomingAudioStream = null;
-      if (this.hostIncomingAudioEl) {
-        this.hostIncomingAudioEl.srcObject = null;
-        this.hostIncomingAudioEl.muted = false;
+      const incomingEl = this._getIncomingAudioEl();
+      if (incomingEl) {
+        incomingEl.srcObject = null;
+        incomingEl.muted = false;
       }
 
       if (this.fileTransfer) {

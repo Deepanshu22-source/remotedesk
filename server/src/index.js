@@ -66,6 +66,16 @@ function createSignalingServer(options = {}) {
   const corsOrigin = options.corsOrigin || process.env.CORS_ORIGIN || '*';
   const app = express();
   app.set('trust proxy', 1);
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' ws: wss: http: https:; manifest-src 'self'; frame-ancestors 'self'"
+    );
+    next();
+  });
   const httpServer = http.createServer(app);
   const io = new Server(httpServer, {
     cors: {
@@ -416,7 +426,14 @@ function createSignalingServer(options = {}) {
 
     socket.on('webrtc:fallback-control', (payload) => {
       const target = rooms.getRelayTarget(socket.id, payload?.sessionId);
-      if (!target || !payload?.payload || typeof payload.payload !== 'object') return;
+      if (!target || !payload?.payload || typeof payload.payload !== 'object' || Array.isArray(payload.payload)) return;
+      let serialized = '';
+      try {
+        serialized = JSON.stringify(payload.payload);
+      } catch {
+        return;
+      }
+      if (serialized.length > 131_072) return;
       io.to(target.targetSocketId).emit('webrtc:fallback-control', {
         sessionId: target.session.sessionId,
         payload: payload.payload,

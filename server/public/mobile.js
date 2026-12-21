@@ -107,6 +107,7 @@
   let micStream = null;
   let micTrack = null;
   let micEnabled = false;
+  let micToggling = false;
   let audioTransceiver = null;
   let relayPlayer = null;
   let relayCapturer = null;
@@ -221,18 +222,28 @@
   }
 
   function releasePhysicalKeys() {
-    if (!dataChannel || dataChannel.readyState !== 'open') {
+    const canSendDc = Boolean(dataChannel && dataChannel.readyState === 'open');
+    const canSendRelay = Boolean(!canSendDc && sessionId && socket?.connected);
+    if (!canSendDc && !canSendRelay) {
       heldPhysicalKeys.clear();
       return;
     }
-    for (const code of heldPhysicalKeys) {
-      try {
-        dataChannel.send(JSON.stringify({ type: 'keyup', code, swapCtrlMeta }));
-      } catch {
-        // noop
+    const sendRaw = (obj) => {
+      if (canSendDc) {
+        try {
+          dataChannel.send(JSON.stringify(obj));
+        } catch {
+          // noop
+        }
+      } else if (canSendRelay) {
+        socket.emit('webrtc:fallback-control', { sessionId, payload: obj });
       }
+    };
+    for (const code of heldPhysicalKeys) {
+      sendRaw({ type: 'keyup', code, swapCtrlMeta });
     }
     heldPhysicalKeys.clear();
+    sendRaw({ type: 'release-all' });
   }
 
   function getIceServers() {
@@ -406,123 +417,128 @@
   }
 
   async function toggleMic() {
-    if (!sessionId) return;
-    if (micEnabled || micStream) {
-      micEnabled = false;
-      if (relayCapturer) {
-        relayCapturer.destroy();
-        relayCapturer = null;
-      }
-      if (audioTransceiver?.sender) {
-        try { await audioTransceiver.sender.replaceTrack(null); } catch { /* noop */ }
-      }
-      if (micStream) {
-        for (const t of micStream.getTracks()) {
-          try { t.stop(); } catch { /* noop */ }
-        }
-        micStream = null;
-      }
-      micTrack = null;
-      sendViewerAudioState();
-      updateStageUI();
-      return;
-    }
-
-    const hintEl = $('mobileAudioHint');
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-      if (hintEl) {
-        hintEl.textContent = 'Microphone requires HTTPS (open the Render https:// link on mobile or iPad).';
-        hintEl.classList.remove('hidden');
-      }
-      $('remoteStage').classList.add('drawer-open');
-      return;
-    }
-
-    const activeSessionId = sessionId;
-    let stream = null;
+    if (!sessionId || micToggling) return;
+    micToggling = true;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: false,
-      });
-    } catch (err) {
-      if (hintEl) {
-        hintEl.textContent = `Mic blocked: ${err.message}`;
-        hintEl.classList.remove('hidden');
-      }
-      $('remoteStage').classList.add('drawer-open');
-      return;
-    }
-
-    if (!sessionId || sessionId !== activeSessionId) {
-      for (const t of stream.getTracks()) {
-        try { t.stop(); } catch { /* noop */ }
-      }
-      return;
-    }
-
-    micStream = stream;
-    micTrack = stream.getAudioTracks()[0] || null;
-    if (!micTrack) {
-      for (const t of stream.getTracks()) t.stop();
-      micStream = null;
-      return;
-    }
-
-    micTrack.addEventListener('ended', () => {
-      if (micEnabled && micStream === stream) {
+      if (micEnabled || micStream) {
         micEnabled = false;
-        micTrack = null;
-        micStream = null;
         if (relayCapturer) {
           relayCapturer.destroy();
           relayCapturer = null;
         }
+        if (audioTransceiver?.sender) {
+          try { await audioTransceiver.sender.replaceTrack(null); } catch { /* noop */ }
+        }
+        if (micStream) {
+          for (const t of micStream.getTracks()) {
+            try { t.stop(); } catch { /* noop */ }
+          }
+          micStream = null;
+        }
+        micTrack = null;
         sendViewerAudioState();
         updateStageUI();
+        return;
       }
-    });
 
-    if (audioTransceiver?.sender) {
-      try { await audioTransceiver.sender.replaceTrack(micTrack); } catch { /* noop */ }
-    }
+      const hintEl = $('mobileAudioHint');
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        if (hintEl) {
+          hintEl.textContent = 'Microphone requires HTTPS (open the Render https:// link on mobile or iPad).';
+          hintEl.classList.remove('hidden');
+        }
+        $('remoteStage').classList.add('drawer-open');
+        return;
+      }
 
-    if (window.RemoteDeskAudio) {
-      if (relayCapturer) relayCapturer.destroy();
-      relayCapturer = new window.RemoteDeskAudio.PcmChunkCapturer({
-        stream,
-        shouldCapture: () => Boolean(
-          sessionId &&
-          socket?.connected &&
-          micEnabled &&
-          !isWebRtcConnected() &&
-          !hostSpeakerMuted
-        ),
-        onChunk: ({ pcm16, sampleRate }) => {
-          if (!sessionId || !socket?.connected) return;
-          audioRelaySeq += 1;
-          socket.emit('webrtc:fallback-audio', {
-            sessionId,
-            seq: audioRelaySeq,
-            sampleRate,
-            pcm16: window.RemoteDeskAudio.encodePcm16Base64(pcm16),
-          });
-        },
+      const activeSessionId = sessionId;
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+      } catch (err) {
+        if (hintEl) {
+          hintEl.textContent = `Mic blocked: ${err.message}`;
+          hintEl.classList.remove('hidden');
+        }
+        $('remoteStage').classList.add('drawer-open');
+        return;
+      }
+
+      if (!sessionId || sessionId !== activeSessionId) {
+        for (const t of stream.getTracks()) {
+          try { t.stop(); } catch { /* noop */ }
+        }
+        return;
+      }
+
+      micStream = stream;
+      micTrack = stream.getAudioTracks()[0] || null;
+      if (!micTrack) {
+        for (const t of stream.getTracks()) t.stop();
+        micStream = null;
+        return;
+      }
+
+      micTrack.addEventListener('ended', () => {
+        if (micEnabled && micStream === stream) {
+          micEnabled = false;
+          micTrack = null;
+          micStream = null;
+          if (relayCapturer) {
+            relayCapturer.destroy();
+            relayCapturer = null;
+          }
+          sendViewerAudioState();
+          updateStageUI();
+        }
       });
+
+      if (audioTransceiver?.sender) {
+        try { await audioTransceiver.sender.replaceTrack(micTrack); } catch { /* noop */ }
+      }
+
+      if (window.RemoteDeskAudio) {
+        if (relayCapturer) relayCapturer.destroy();
+        relayCapturer = new window.RemoteDeskAudio.PcmChunkCapturer({
+          stream,
+          shouldCapture: () => Boolean(
+            sessionId &&
+            socket?.connected &&
+            micEnabled &&
+            !isWebRtcConnected() &&
+            !hostSpeakerMuted
+          ),
+          onChunk: ({ pcm16, sampleRate }) => {
+            if (!sessionId || !socket?.connected) return;
+            audioRelaySeq += 1;
+            socket.emit('webrtc:fallback-audio', {
+              sessionId,
+              seq: audioRelaySeq,
+              sampleRate,
+              pcm16: window.RemoteDeskAudio.encodePcm16Base64(pcm16),
+            });
+          },
+        });
+      }
+
+      // Recover iOS/iPadOS playback after audio session switches to PlayAndRecord.
+      relayPlayer?.unlock();
+      $('remoteVideo').muted = audioMuted;
+      $('remoteVideo').play().catch(() => {});
+
+      micEnabled = true;
+      sendViewerAudioState();
+      updateStageUI();
+    } finally {
+      micToggling = false;
     }
-
-    // Recover iOS/iPadOS playback after audio session switches to PlayAndRecord.
-    relayPlayer?.unlock();
-    $('remoteVideo').muted = audioMuted;
-    $('remoteVideo').play().catch(() => {});
-
-    micEnabled = true;
-    sendViewerAudioState();
-    updateStageUI();
   }
 
   function updateStageUI() {
@@ -939,9 +955,6 @@
   }
 
   function cleanupSession() {
-    if (dataChannel && dataChannel.readyState === 'open') {
-      try { dataChannel.send(JSON.stringify({ type: 'release-all' })); } catch { /* noop */ }
-    }
     releasePhysicalKeys();
     stopStats();
     releaseWakeLock();
@@ -963,6 +976,7 @@
     hostSpeakerMuted = false;
     audioMuted = true;
     micEnabled = false;
+    micToggling = false;
     audioTransceiver = null;
     if (relayCapturer) {
       relayCapturer.destroy();
