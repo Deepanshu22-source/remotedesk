@@ -260,6 +260,9 @@ describe('RemoteDesk signaling server', () => {
     const audioEngineRes = await fetch(`${baseUrl}/audioEngine.js`);
     assert.equal(audioEngineRes.status, 200);
 
+    const swRes = await fetch(`${baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+
     const sioRes = await fetch(`${baseUrl}/socket.io/socket.io.js`);
     assert.equal(sioRes.status, 200);
 
@@ -268,6 +271,7 @@ describe('RemoteDesk signaling server', () => {
     const info = await infoRes.json();
     assert.ok(Array.isArray(info.lanAddresses));
     assert.equal(info.turnProvider, 'stun-only');
+    assert.match(info.downloads?.apkUrl || '', /RemoteDesk-Android\.apk/);
   });
 
   it('resolves STUN-only, Coturn HMAC-SHA1, and static TURN ICE servers', async () => {

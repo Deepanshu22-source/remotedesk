@@ -378,6 +378,9 @@
       $('videoViewport').classList.toggle('control-active', st.allowControl && !st.hostPaused);
       $('btnSwapMods').classList.toggle('btn-toggle-active', Boolean(st.swapCtrlMeta));
       const isWinHost = st.hostPlatform === 'win32';
+      const isAndroidHost = st.hostPlatform === 'android';
+      $('androidNavRow')?.classList.toggle('hidden', !isAndroidHost);
+      $('btnSwapMods').classList.toggle('hidden', isAndroidHost);
       $('btnSpecialCombo').textContent = isWinHost ? 'Task Mgr' : 'Spotlight';
       $('btnSendSuper').textContent = isWinHost ? '⊞ Win' : '⌘ Cmd';
 
@@ -896,6 +899,10 @@
       $('remoteStage').classList.toggle('drawer-open');
     });
     $('btnSwapMods').addEventListener('click', () => controllerSession.toggleSwapCtrlMeta());
+    $('btnAndroidBack')?.addEventListener('click', () => controllerSession.sendAndroidNav('back'));
+    $('btnAndroidHome')?.addEventListener('click', () => controllerSession.sendAndroidNav('home'));
+    $('btnAndroidRecents')?.addEventListener('click', () => controllerSession.sendAndroidNav('recents'));
+    $('btnAndroidNotifs')?.addEventListener('click', () => controllerSession.sendAndroidNav('notifications'));
     $('selectRemoteScreen').addEventListener('change', (e) => {
       controllerSession.requestSwitchScreen(e.target.value);
     });

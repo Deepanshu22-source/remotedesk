@@ -102,9 +102,9 @@
 
     <section id="downloadCard" class="connect-card download-card">
       <div>
-        <h2>Share a computer</h2>
-        <p class="card-sub">Install RemoteDesk on the Mac or Windows PC you want to access remotely.</p>
-        <p id="mobileHostHint" class="card-sub hidden" style="margin-top:6px;">Phones &amp; iPads connect directly above — open this page on a Mac or Windows PC to install the host app.</p>
+        <h2>Share a computer or Android phone</h2>
+        <p class="card-sub">Install RemoteDesk on the Mac, Windows PC, or Android phone you want to access remotely.</p>
+        <p id="mobileHostHint" class="card-sub hidden" style="margin-top:6px;">On iPad / iPhone, connect directly above. On Android, install the APK below to share this phone's screen too.</p>
       </div>
       <div class="download-actions">
         <a
@@ -114,13 +114,22 @@
         >
           Download for macOS (.dmg)
         </a>
+        <button id="btnInstallPwa" type="button" class="btn btn-tonal btn-block hidden">Install Instant Web App</button>
         <div class="download-alt-row">
           <a
             id="linkDownloadAlt"
             href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Setup.exe"
             class="text-link"
           >
-            Also available for Windows (.exe)
+            Windows (.exe)
+          </a>
+          <span class="dot-sep">·</span>
+          <a
+            id="linkDownloadApk"
+            href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Android.apk"
+            class="text-link"
+          >
+            Android (.apk)
           </a>
           <span class="dot-sep">·</span>
           <a
@@ -252,6 +261,11 @@
 
       <div class="mdrawer-section">
         <div class="mdrawer-title">Touch &amp; Mouse</div>
+        <div id="mobileAndroidNavRow" class="grid-3 hidden" aria-label="Android navigation buttons">
+          <button id="btnMobAndroidBack" type="button" class="btn btn-tonal btn-sm">◀ Back</button>
+          <button id="btnMobAndroidHome" type="button" class="btn btn-tonal btn-sm">● Home</button>
+          <button id="btnMobAndroidRecents" type="button" class="btn btn-tonal btn-sm">■ Apps</button>
+        </div>
         <div class="grid-2">
           <button id="btnModeToggle" type="button" class="btn btn-tonal btn-sm active">Trackpad</button>
           <button id="btnDragLock" type="button" class="btn btn-tonal btn-sm">Drag Lock</button>

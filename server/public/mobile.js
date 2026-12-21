@@ -567,6 +567,7 @@
     }
 
     $('pausedOverlay').classList.toggle('hidden', !hostPaused);
+    $('mobileAndroidNavRow')?.classList.toggle('hidden', hostPlatform !== 'android');
     $('btnSwapMods').classList.toggle('active', swapCtrlMeta);
     const audioBtn = $('btnAudioToggle');
     audioBtn.textContent = audioMuted ? 'Speaker Muted' : 'Speaker On';
@@ -1545,6 +1546,9 @@
       swapCtrlMeta = !swapCtrlMeta;
       updateStageUI();
     });
+    $('btnMobAndroidBack')?.addEventListener('click', () => sendControl({ type: 'android-nav', action: 'back' }));
+    $('btnMobAndroidHome')?.addEventListener('click', () => sendControl({ type: 'android-nav', action: 'home' }));
+    $('btnMobAndroidRecents')?.addEventListener('click', () => sendControl({ type: 'android-nav', action: 'recents' }));
 
     $('btnAudioToggle').addEventListener('click', toggleSpeaker);
     $('btnFabSpeaker')?.addEventListener('click', toggleSpeaker);
@@ -1855,20 +1859,38 @@
     }
     const btnPrimaryDl = $('btnDownloadPrimary');
     const linkAltDl = $('linkDownloadAlt');
+    const linkApkDl = $('linkDownloadApk');
     const linkAllRel = $('linkAllReleases');
 
     function applyDownloadLinks(downloads) {
       if (!btnPrimaryDl || !linkAltDl || !downloads) return;
-      if (isWindowsVisitor) {
+      if (isAndroid) {
+        btnPrimaryDl.href = downloads.apkUrl || linkApkDl?.href || '';
+        btnPrimaryDl.textContent = 'Download for Android (.apk)';
+        linkAltDl.href = downloads.winUrl;
+        linkAltDl.textContent = 'Windows (.exe)';
+        if (linkApkDl) {
+          linkApkDl.href = downloads.macUrl;
+          linkApkDl.textContent = 'macOS (.dmg)';
+        }
+      } else if (isWindowsVisitor) {
         btnPrimaryDl.href = downloads.winUrl;
         btnPrimaryDl.textContent = 'Download for Windows (.exe)';
         linkAltDl.href = downloads.macUrl;
-        linkAltDl.textContent = 'Also available for macOS (.dmg)';
+        linkAltDl.textContent = 'macOS (.dmg)';
+        if (linkApkDl && downloads.apkUrl) {
+          linkApkDl.href = downloads.apkUrl;
+          linkApkDl.textContent = 'Android (.apk)';
+        }
       } else {
         btnPrimaryDl.href = downloads.macUrl;
         btnPrimaryDl.textContent = 'Download for macOS (.dmg)';
         linkAltDl.href = downloads.winUrl;
-        linkAltDl.textContent = 'Also available for Windows (.exe)';
+        linkAltDl.textContent = 'Windows (.exe)';
+        if (linkApkDl && downloads.apkUrl) {
+          linkApkDl.href = downloads.apkUrl;
+          linkApkDl.textContent = 'Android (.apk)';
+        }
       }
       if (linkAllRel && downloads.releasesUrl) {
         linkAllRel.href = downloads.releasesUrl;
@@ -1879,9 +1901,29 @@
       applyDownloadLinks({
         macUrl: btnPrimaryDl.href,
         winUrl: linkAltDl.href,
+        apkUrl: linkApkDl?.href || '',
         releasesUrl: linkAllRel?.href || '',
       });
     }
+
+    // Register minimal Service Worker + wire 1-tap Chrome Android PWA install prompt.
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+    let deferredInstallPrompt = null;
+    const installPwaBtn = $('btnInstallPwa');
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      installPwaBtn?.classList.remove('hidden');
+    });
+    installPwaBtn?.addEventListener('click', async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      try { await deferredInstallPrompt.userChoice; } catch { /* noop */ }
+      deferredInstallPrompt = null;
+      installPwaBtn.classList.add('hidden');
+    });
 
     fetch('/api/info')
       .then((res) => (res.ok ? res.json() : null))

@@ -513,6 +513,14 @@
       });
     }
 
+    sendAndroidNav(action) {
+      if (!this.canSendInput()) return;
+      this._sendControl({
+        type: 'android-nav',
+        action: String(action || ''),
+      });
+    }
+
     canSendInput() {
       return Boolean(
         this.sessionId &&

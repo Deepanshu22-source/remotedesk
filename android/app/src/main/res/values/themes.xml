@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RemoteDesk" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#1a73e8</item>
+        <item name="colorPrimaryVariant">#1967d2</item>
+        <item name="colorOnPrimary">#ffffff</item>
+        <item name="colorSecondary">#8ab4f8</item>
+        <item name="colorOnSecondary">#202124</item>
+        <item name="android:colorBackground">#202124</item>
+        <item name="android:statusBarColor">#202124</item>
+        <item name="android:navigationBarColor">#202124</item>
+    </style>
+</resources>

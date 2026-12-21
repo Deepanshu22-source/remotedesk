@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RemoteDesk</string>
+    <string name="accessibility_service_label">RemoteDesk Touch Control</string>
+    <string name="accessibility_service_description">Allows you to tap, swipe, scroll, and type on this phone only during an approved RemoteDesk session.</string>
+</resources>

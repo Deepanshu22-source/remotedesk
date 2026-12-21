@@ -72,7 +72,7 @@ function createSignalingServer(options = {}) {
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' ws: wss: http: https:; manifest-src 'self'; frame-ancestors 'self'"
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' ws: wss: http: https:; worker-src 'self'; manifest-src 'self'; frame-ancestors 'self'"
     );
     next();
   });
@@ -121,6 +121,9 @@ function createSignalingServer(options = {}) {
   const defaultWinDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_WIN_URL ||
     'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Setup.exe';
+  const defaultApkDownloadUrl =
+    process.env.PUBLIC_DOWNLOAD_ANDROID_URL ||
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Android.apk';
   const localDmgPath = path.join(__dirname, '..', '..', 'app', 'dist', 'RemoteDesk-1.0.0-arm64.dmg');
   const localExePath = path.join(__dirname, '..', '..', 'app', 'dist', 'RemoteDesk Setup 1.0.0.exe');
   const hasLocalDmg = fs.existsSync(localDmgPath);
@@ -147,6 +150,7 @@ function createSignalingServer(options = {}) {
       downloads: {
         macUrl: hasLocalDmg ? '/downloads/mac' : defaultMacDownloadUrl,
         winUrl: hasLocalExe ? '/downloads/win' : defaultWinDownloadUrl,
+        apkUrl: defaultApkDownloadUrl,
         releasesUrl: repoReleasesUrl,
       },
     });
