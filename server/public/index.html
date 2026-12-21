@@ -134,6 +134,16 @@
           </a>
         </div>
       </div>
+      <details id="macGatekeeperTip" class="mac-open-tip">
+        <summary>Mac shows "damaged" or "unverified" on first open?</summary>
+        <div class="mac-tip-body">
+          <p>Drag <strong>RemoteDesk</strong> into <strong>Applications</strong>, then run once in Terminal to clear macOS quarantine:</p>
+          <div class="cmd-copy-row">
+            <code id="macFixCmd">xattr -cr /Applications/RemoteDesk.app &amp;&amp; open -a RemoteDesk</code>
+            <button id="btnCopyMacFix" type="button" class="chip-btn">Copy</button>
+          </div>
+        </div>
+      </details>
     </section>
 
     <p class="install-hint">Tip: Use Chrome menu <strong>⋮ → Add to Home screen</strong> for fullscreen app mode.</p>

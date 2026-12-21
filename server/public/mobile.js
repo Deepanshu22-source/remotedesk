@@ -1831,6 +1831,28 @@
 
     const desktopLink = $('desktopPreviewLink');
     const isWindowsVisitor = /Win/i.test(ua);
+    const macTip = $('macGatekeeperTip');
+    if (macTip && (isWindowsVisitor || isAndroid || isIPad || isIPhone)) {
+      macTip.classList.add('hidden');
+    }
+    const copyMacFixBtn = $('btnCopyMacFix');
+    if (copyMacFixBtn) {
+      copyMacFixBtn.addEventListener('click', async () => {
+        const cmd = $('macFixCmd')?.textContent || 'xattr -cr /Applications/RemoteDesk.app && open -a RemoteDesk';
+        try {
+          await navigator.clipboard.writeText(cmd);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = cmd;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand?.('copy');
+          ta.remove();
+        }
+        copyMacFixBtn.textContent = 'Copied';
+        setTimeout(() => { copyMacFixBtn.textContent = 'Copy'; }, 1500);
+      });
+    }
     const btnPrimaryDl = $('btnDownloadPrimary');
     const linkAltDl = $('linkDownloadAlt');
     const linkAllRel = $('linkAllReleases');
