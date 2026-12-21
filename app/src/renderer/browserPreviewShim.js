@@ -134,6 +134,22 @@
       accessibility: true,
       microphone: 'granted',
     }),
+    checkScreenPermissionLive: async () => ({
+      granted: true,
+      status: 'granted',
+      liveScreens: 1,
+      accessibility: true,
+    }),
+    resetMacPermissions: async () => ({
+      ok: true,
+      permissions: {
+        platform: 'darwin',
+        screen: 'granted',
+        accessibility: true,
+        microphone: 'granted',
+      },
+    }),
+    relaunchApp: async () => ({ ok: true }),
     requestMicAccess: async () => ({ granted: true, status: 'granted' }),
     listSources: async () => [
       {

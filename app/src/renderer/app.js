@@ -655,6 +655,33 @@
     if (controllerSession) controllerSession.setSocket(socket);
   }
 
+  async function startHostingNow() {
+    const st = await hostSession.startHosting(settings.deviceId);
+    if (settings.keepAwake !== 'false') {
+      await window.remoteDesk.setKeepAwake(true);
+    }
+    if (st.deviceId && st.deviceId !== settings.deviceId) {
+      settings = await window.remoteDesk.saveSettings({ deviceId: st.deviceId });
+    }
+    updateHostUI();
+    refreshMobileQr();
+  }
+
+  function openMacPermModal(hintText = '') {
+    const modal = $('macPermModal');
+    const hint = $('macPermModalHint');
+    if (hint) {
+      if (hintText) {
+        hint.textContent = hintText;
+        hint.classList.remove('hidden');
+      } else {
+        hint.textContent = '';
+        hint.classList.add('hidden');
+      }
+    }
+    modal?.classList.remove('hidden');
+  }
+
   function bindUI() {
     // Left navigation rail
     $('navAccess').addEventListener('click', () => switchView('access'));
@@ -692,9 +719,64 @@
     });
 
     // Permissions
+    $('btnResetMacPerms')?.addEventListener('click', async () => {
+      const cur = await window.remoteDesk.getPermissions();
+      const missingScreen = cur.screen !== 'granted';
+      const missingAccess = !cur.accessibility;
+      const mode = missingScreen && missingAccess ? 'all' : missingAccess ? 'accessibility' : 'screen';
+      await window.remoteDesk.resetMacPermissions(mode);
+      await refreshPermissions();
+    });
     $('btnOpenScreenPerm').addEventListener('click', () => window.remoteDesk.openPermissionSettings('screen'));
     $('btnOpenAccessPerm').addEventListener('click', () => window.remoteDesk.openPermissionSettings('accessibility'));
-    $('btnRefreshPerms').addEventListener('click', refreshPermissions);
+    $('btnRestartAppBanner')?.addEventListener('click', () => window.remoteDesk.relaunchApp());
+    $('btnRefreshPerms').addEventListener('click', async () => {
+      await window.remoteDesk.checkScreenPermissionLive();
+      await refreshPermissions();
+      await refreshSources();
+    });
+
+    // macOS Permission Modal
+    $('btnCloseMacPermModal')?.addEventListener('click', () => $('macPermModal')?.classList.add('hidden'));
+    $('btnModalResetScreen')?.addEventListener('click', async () => {
+      const cur = await window.remoteDesk.getPermissions();
+      await window.remoteDesk.resetMacPermissions(!cur.accessibility ? 'all' : 'screen');
+      const hint = $('macPermModalHint');
+      if (hint) {
+        hint.textContent = 'System Settings opened. Turn RemoteDesk ON in Screen Recording (and Accessibility), then click "2. Restart RemoteDesk" or "Check Again & Generate Code".';
+        hint.classList.remove('hidden');
+      }
+    });
+    $('btnModalRestartApp')?.addEventListener('click', () => window.remoteDesk.relaunchApp());
+    $('btnModalRecheckHost')?.addEventListener('click', async () => {
+      try {
+        const live = await window.remoteDesk.checkScreenPermissionLive();
+        await refreshPermissions();
+        await refreshSources();
+        if (live?.granted) {
+          $('macPermModal')?.classList.add('hidden');
+          await startHostingNow();
+        } else {
+          const hint = $('macPermModalHint');
+          if (hint) {
+            hint.textContent = 'macOS still reports Screen Recording off for this process — click "2. Restart RemoteDesk" after enabling the switch.';
+            hint.classList.remove('hidden');
+          }
+        }
+      } catch (err) {
+        addLog(`Error: ${err.message}`);
+      }
+    });
+    $('btnModalForceHost')?.addEventListener('click', async () => {
+      $('macPermModal')?.classList.add('hidden');
+      try {
+        await startHostingNow();
+      } catch (err) {
+        addLog(`Error: ${err.message}`);
+      }
+      updateHostUI();
+      refreshMobileQr();
+    });
 
     // Host actions
     $('btnCopyDeviceId').addEventListener('click', () => {
@@ -718,30 +800,16 @@
           await window.remoteDesk.setKeepAwake(false);
         } else {
           if (appInfo?.platform === 'darwin') {
-            let perms = await window.remoteDesk.getPermissions();
-            if (perms.screen === 'not-determined') {
-              perms = await window.remoteDesk.promptScreenPermission();
-              await refreshPermissions();
-              await refreshSources();
-            }
-            if (perms.screen !== 'granted') {
-              window.remoteDesk.openPermissionSettings('screen');
-              alert(
-                'Screen Recording permission is required on macOS before sharing.\n\n' +
-                'In System Settings → Privacy & Security → Screen Recording:\n' +
-                '1. Enable RemoteDesk (if it already looks ON, toggle it OFF then ON, or click − to remove and + to re-add /Applications/RemoteDesk.app).\n' +
-                '2. Click "Quit & Reopen", then click Generate Code.'
-              );
+            const live = await window.remoteDesk.checkScreenPermissionLive();
+            await refreshPermissions();
+            await refreshSources();
+            if (!live?.granted) {
+              openMacPermModal();
               return;
             }
           }
-          const st = await hostSession.startHosting(settings.deviceId);
-          if (settings.keepAwake !== 'false') {
-            await window.remoteDesk.setKeepAwake(true);
-          }
-          if (st.deviceId && st.deviceId !== settings.deviceId) {
-            settings = await window.remoteDesk.saveSettings({ deviceId: st.deviceId });
-          }
+          await startHostingNow();
+          return;
         }
       } catch (err) {
         addLog(`Error: ${err.message}`);
@@ -1254,6 +1322,10 @@
           el.classList.remove('hidden');
           el.textContent = `Sent ${payload.name} (${formatBytes(payload.size)})`;
           return;
+        } else if (eventName === 'capture-error') {
+          if (appInfo?.platform === 'darwin') {
+            openMacPermModal(`Screen capture failed: ${payload?.message || 'Permission required'}`);
+          }
         }
         updateHostUI();
       },

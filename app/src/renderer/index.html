@@ -71,8 +71,10 @@
         <span id="permissionDetails">Allow Screen Recording and Accessibility in System Settings.</span>
       </div>
       <div class="permission-actions">
+        <button id="btnResetMacPerms" class="btn btn-primary btn-sm">Re-Authorize</button>
         <button id="btnOpenScreenPerm" class="btn btn-tonal btn-sm">Screen Recording</button>
         <button id="btnOpenAccessPerm" class="btn btn-tonal btn-sm">Accessibility</button>
+        <button id="btnRestartAppBanner" class="btn btn-tonal btn-sm">Restart App</button>
         <button id="btnRefreshPerms" class="btn btn-text btn-sm">Refresh</button>
       </div>
     </div>
@@ -534,6 +536,26 @@
         <button id="btnApproveControl" type="button" class="btn btn-primary">Share (View + Control)</button>
         <button id="btnApproveViewOnly" type="button" class="btn btn-tonal">Share (View Only)</button>
         <button id="btnDeclineRequest" type="button" class="btn btn-text">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: macOS Screen Recording Re-Authorize Guide -->
+  <div id="macPermModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="macPermTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="macPermTitle">Allow Screen Recording on macOS</h3>
+        <button id="btnCloseMacPermModal" type="button" class="btn btn-text btn-sm">Close</button>
+      </div>
+      <p class="modal-body">
+        After an update on macOS, System Settings can hold the previous version's signature even when the switch looks <strong>ON</strong>. Click <strong>1. Re-Authorize &amp; Open System Settings</strong> to refresh RemoteDesk's entry for this version, turn <strong>RemoteDesk</strong> ON, then click <strong>2. Restart RemoteDesk</strong>.
+      </p>
+      <p id="macPermModalHint" class="warning-inline hidden"></p>
+      <div class="modal-actions modal-actions-stack">
+        <button id="btnModalResetScreen" type="button" class="btn btn-primary">1. Re-Authorize &amp; Open System Settings</button>
+        <button id="btnModalRestartApp" type="button" class="btn btn-tonal">2. Restart RemoteDesk</button>
+        <button id="btnModalRecheckHost" type="button" class="btn btn-tonal">Check Again &amp; Generate Code</button>
+        <button id="btnModalForceHost" type="button" class="btn btn-text">Generate Code Anyway</button>
       </div>
     </div>
   </div>

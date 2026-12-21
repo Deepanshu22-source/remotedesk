@@ -1,3 +1,4 @@
+const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -143,8 +144,26 @@ let shareSystemAudio = true;
 let downloadsDir = '';
 let hostFileReceiver = null;
 let controllerFileReceiver = null;
+const APP_BUNDLE_ID = 'com.remotedesktop.app';
+let liveScreenCaptureVerified = false;
 const displayResizer = new DisplayResizer();
 let autoUpdater = null;
+
+function execFileAsync(cmd, args = []) {
+  return new Promise((resolve) => {
+    try {
+      execFile(cmd, args, (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || (err ? err.message : '')),
+        });
+      });
+    } catch (err) {
+      resolve({ ok: false, stdout: '', stderr: String(err?.message || err) });
+    }
+  });
+}
 
 function canHostResizeDisplay() {
   return Boolean(
@@ -232,6 +251,9 @@ function getPermissionStatus() {
   } catch {
     screenStatus = 'unknown';
   }
+  if (screenStatus !== 'granted' && liveScreenCaptureVerified) {
+    screenStatus = 'granted';
+  }
   let accessibility = false;
   try {
     accessibility = systemPreferences.isTrustedAccessibilityClient(false);
@@ -252,8 +274,17 @@ function getPermissionStatus() {
   };
 }
 
-function openPermissionSettings(kind) {
+async function openPermissionSettings(kind) {
   if (process.platform !== 'darwin') return false;
+  if (kind === 'accessibility') {
+    try {
+      if (!systemPreferences.isTrustedAccessibilityClient(false)) {
+        systemPreferences.isTrustedAccessibilityClient(true);
+      }
+    } catch {
+      // ignore
+    }
+  }
   const urls = {
     screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
     accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
@@ -261,8 +292,45 @@ function openPermissionSettings(kind) {
   };
   const target = urls[kind];
   if (!target) return false;
-  shell.openExternal(target).catch(() => {});
+  const res = await execFileAsync('/usr/bin/open', [target]);
+  if (!res.ok) {
+    await execFileAsync('/usr/bin/open', ['-b', 'com.apple.systempreferences']);
+    shell.openExternal(target).catch(() => {});
+  }
   return true;
+}
+
+async function checkScreenPermissionLive() {
+  if (process.platform !== 'darwin') {
+    return { granted: true, status: 'granted', liveScreens: 1, accessibility: true };
+  }
+  let mediaStatus = 'unknown';
+  try {
+    mediaStatus = systemPreferences.getMediaAccessStatus('screen');
+  } catch {
+    mediaStatus = 'unknown';
+  }
+  let liveScreens = 0;
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 32, height: 20 },
+      fetchWindowIcons: false,
+    });
+    liveScreens = Array.isArray(sources)
+      ? sources.filter((s) => s?.id?.startsWith('screen:')).length
+      : 0;
+  } catch {
+    liveScreens = 0;
+  }
+  liveScreenCaptureVerified = liveScreens > 0;
+  const granted = mediaStatus === 'granted' || liveScreens > 0;
+  return {
+    granted,
+    status: granted ? 'granted' : mediaStatus,
+    liveScreens,
+    accessibility: getPermissionStatus().accessibility,
+  };
 }
 
 function loadTrayIcon(active) {
@@ -389,7 +457,11 @@ function setupDisplayMediaHandler() {
           types: ['screen', 'window'],
           thumbnailSize: { width: 1, height: 1 },
         });
-        target = sources.find((s) => s.id === selectedSource.id) || null;
+        target = sources.find(
+          (s) =>
+            s.id === selectedSource.id ||
+            (selectedSource.displayId && String(s.display_id) === String(selectedSource.displayId))
+        ) || null;
       }
       if (!target) {
         const screens = await desktopCapturer.getSources({
@@ -518,6 +590,42 @@ function registerIpcHandlers() {
 
   ipcMain.handle('permissions:status', () => getPermissionStatus());
   ipcMain.handle('permissions:open', (_event, kind) => openPermissionSettings(kind));
+  ipcMain.handle('permissions:check-screen-live', () => checkScreenPermissionLive());
+  ipcMain.handle('permissions:reset-mac', async (_event, kind = 'all') => {
+    if (process.platform !== 'darwin') {
+      return { ok: true, permissions: getPermissionStatus() };
+    }
+    const mode = kind === 'screen' || kind === 'accessibility' ? kind : 'all';
+    if (mode === 'screen' || mode === 'all') {
+      liveScreenCaptureVerified = false;
+      await execFileAsync('/usr/bin/tccutil', ['reset', 'ScreenCapture', APP_BUNDLE_ID]);
+      try {
+        await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: 32, height: 20 },
+          fetchWindowIcons: false,
+        });
+      } catch {
+        // expected until user turns the switch back ON
+      }
+    }
+    if (mode === 'accessibility' || mode === 'all') {
+      await execFileAsync('/usr/bin/tccutil', ['reset', 'Accessibility', APP_BUNDLE_ID]);
+      try {
+        systemPreferences.isTrustedAccessibilityClient(true);
+      } catch {
+        // ignore
+      }
+    }
+    await openPermissionSettings(mode === 'accessibility' ? 'accessibility' : 'screen');
+    return { ok: true, permissions: getPermissionStatus() };
+  });
+  ipcMain.handle('app:relaunch', () => {
+    app.relaunch();
+    isQuitting = true;
+    setTimeout(() => app.exit(0), 80);
+    return { ok: true };
+  });
   ipcMain.handle('permissions:prompt-screen', async () => {
     if (process.platform === 'darwin') {
       try {
@@ -586,7 +694,9 @@ function registerIpcHandlers() {
       };
     });
 
-    if (!mapped.some((s) => s.kind === 'screen')) {
+    if (mapped.some((s) => s.kind === 'screen')) {
+      liveScreenCaptureVerified = true;
+    } else {
       const fallbackScreens = displays.map((d, idx) => ({
         id: `screen:${d.id ?? idx}:0`,
         name: idx === 0 ? 'Main Display' : `Display ${idx + 1}`,

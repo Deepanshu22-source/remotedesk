@@ -675,6 +675,7 @@
         }, 3000);
       } catch (err) {
         this.onLog(`Capture/WebRTC error: ${err.message}`);
+        this.onEvent('capture-error', { message: err.message });
         this.disconnectSession(`Could not start screen sharing: ${err.message}`);
       }
     }
