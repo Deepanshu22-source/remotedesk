@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('remoteDesk', {
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
   getPermissions: () => ipcRenderer.invoke('permissions:status'),
   openPermissionSettings: (kind) => ipcRenderer.invoke('permissions:open', kind),
+  promptScreenPermission: () => ipcRenderer.invoke('permissions:prompt-screen'),
   requestMicAccess: () => ipcRenderer.invoke('permissions:request-mic'),
   listSources: () => ipcRenderer.invoke('capture:list-sources'),
   selectSource: (sourceInfo) => ipcRenderer.invoke('capture:select-source', sourceInfo),

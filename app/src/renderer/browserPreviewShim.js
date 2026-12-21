@@ -128,6 +128,12 @@
       microphone: 'granted',
     }),
     openPermissionSettings: async () => true,
+    promptScreenPermission: async () => ({
+      platform: 'darwin',
+      screen: 'granted',
+      accessibility: true,
+      microphone: 'granted',
+    }),
     requestMicAccess: async () => ({ granted: true, status: 'granted' }),
     listSources: async () => [
       {

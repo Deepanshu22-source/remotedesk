@@ -290,6 +290,43 @@
     }
   }
 
+  function makePlaceholderThumb(name, bounds) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 180;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#181a1f';
+    ctx.fillRect(0, 0, 320, 180);
+
+    // Subtle monitor frame
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(24, 18, 272, 134);
+
+    // Stand
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.3)';
+    ctx.fillRect(142, 152, 36, 8);
+    ctx.fillRect(122, 160, 76, 5);
+
+    ctx.fillStyle = '#e8eaed';
+    ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(String(name || 'Display').slice(0, 28), 160, 76);
+
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = '500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('Allow Screen Recording to preview', 160, 98);
+
+    if (bounds?.width && bounds?.height) {
+      ctx.fillStyle = '#9aa0a6';
+      ctx.font = '10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(`${bounds.width} × ${bounds.height}`, 160, 118);
+    }
+
+    return canvas.toDataURL('image/png');
+  }
+
   function renderSourceGrid() {
     const grid = $('sourceGrid');
     grid.innerHTML = '';
@@ -312,11 +349,17 @@
       const card = document.createElement('button');
       card.type = 'button';
       card.className = `source-card${selectedSource?.id === src.id ? ' selected' : ''}`;
+      const thumbSrc = src.thumbnail || makePlaceholderThumb(src.name, src.bounds);
+      const subText = src.permissionPending
+        ? 'Screen Recording needed'
+        : src.kind === 'screen' && src.bounds
+          ? `${src.bounds.width}×${src.bounds.height}`
+          : 'View Only';
       card.innerHTML = `
-        <img class="source-thumb" src="${src.thumbnail}" alt="${escapeHtml(src.name)}" />
+        <img class="source-thumb" src="${thumbSrc}" alt="${escapeHtml(src.name)}" />
         <div class="source-meta">
           <div class="source-title">${escapeHtml(src.name)}</div>
-          <div class="source-sub">${src.kind === 'screen' && src.bounds ? `${src.bounds.width}×${src.bounds.height}` : 'View Only'}</div>
+          <div class="source-sub">${escapeHtml(subText)}</div>
         </div>
       `;
       card.addEventListener('click', async () => {
@@ -674,6 +717,24 @@
           await hostSession.stopHosting();
           await window.remoteDesk.setKeepAwake(false);
         } else {
+          if (appInfo?.platform === 'darwin') {
+            let perms = await window.remoteDesk.getPermissions();
+            if (perms.screen === 'not-determined') {
+              perms = await window.remoteDesk.promptScreenPermission();
+              await refreshPermissions();
+              await refreshSources();
+            }
+            if (perms.screen !== 'granted') {
+              window.remoteDesk.openPermissionSettings('screen');
+              alert(
+                'Screen Recording permission is required on macOS before sharing.\n\n' +
+                'In System Settings → Privacy & Security → Screen Recording:\n' +
+                '1. Enable RemoteDesk (if it already looks ON, toggle it OFF then ON, or click − to remove and + to re-add /Applications/RemoteDesk.app).\n' +
+                '2. Click "Quit & Reopen", then click Generate Code.'
+              );
+              return;
+            }
+          }
           const st = await hostSession.startHosting(settings.deviceId);
           if (settings.keepAwake !== 'false') {
             await window.remoteDesk.setKeepAwake(true);
@@ -1272,6 +1333,11 @@
 
     if (!appInfo.isSmoke) {
       await refreshPermissions();
+      setInterval(() => {
+        if (!$('permissionBanner')?.classList.contains('hidden')) {
+          refreshPermissions();
+        }
+      }, 3000);
       await refreshSources();
       await refreshMobileQr();
       await populateAudioDevices();

@@ -518,6 +518,19 @@ function registerIpcHandlers() {
 
   ipcMain.handle('permissions:status', () => getPermissionStatus());
   ipcMain.handle('permissions:open', (_event, kind) => openPermissionSettings(kind));
+  ipcMain.handle('permissions:prompt-screen', async () => {
+    if (process.platform === 'darwin') {
+      try {
+        await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: 1, height: 1 },
+        });
+      } catch {
+        // macOS may reject while permission is denied; return current status below.
+      }
+    }
+    return getPermissionStatus();
+  });
   ipcMain.handle('permissions:request-mic', async () => {
     if (process.platform !== 'darwin') {
       return { granted: true, status: 'granted' };
@@ -539,14 +552,19 @@ function registerIpcHandlers() {
 
   ipcMain.handle('capture:list-sources', async () => {
     const displays = screen.getAllDisplays();
-    const sources = await desktopCapturer.getSources({
-      types: ['screen', 'window'],
-      thumbnailSize: { width: 320, height: 180 },
-      fetchWindowIcons: false,
-    });
+    let sources = [];
+    try {
+      sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 320, height: 180 },
+        fetchWindowIcons: false,
+      });
+    } catch {
+      sources = [];
+    }
 
     let screenIndex = 0;
-    return sources.map((src) => {
+    const mapped = sources.map((src) => {
       const isScreen = src.id.startsWith('screen:');
       let bounds = null;
       if (isScreen) {
@@ -567,6 +585,21 @@ function registerIpcHandlers() {
         thumbnail: src.thumbnail ? src.thumbnail.toDataURL() : '',
       };
     });
+
+    if (!mapped.some((s) => s.kind === 'screen')) {
+      const fallbackScreens = displays.map((d, idx) => ({
+        id: `screen:${d.id ?? idx}:0`,
+        name: idx === 0 ? 'Main Display' : `Display ${idx + 1}`,
+        displayId: String(d.id ?? ''),
+        kind: 'screen',
+        bounds: d.bounds,
+        thumbnail: '',
+        permissionPending: true,
+      }));
+      return [...fallbackScreens, ...mapped];
+    }
+
+    return mapped;
   });
 
   ipcMain.handle('capture:select-source', (_event, sourceInfo) => {
