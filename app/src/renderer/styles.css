@@ -126,7 +126,8 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
   padding: 8px 20px;
   background: rgba(30, 142, 62, 0.22);
   border-bottom: 1px solid rgba(129, 201, 149, 0.4);
@@ -726,6 +727,62 @@ html, body {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.btn.btn-mic-live {
+  background: var(--success-bg);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.audio-status-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.stage-fab-cluster {
+  position: fixed;
+  right: 16px;
+  top: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 46;
+}
+
+.stage-fab-pill {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(32, 33, 36, 0.8);
+  backdrop-filter: blur(8px);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.stage-fab-pill:hover {
+  background: rgba(53, 54, 58, 0.92);
+}
+
+.stage-fab-pill.active {
+  background: rgba(26, 115, 232, 0.85);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.stage-fab-pill.mic-live {
+  background: rgba(30, 142, 62, 0.88);
+  border-color: var(--success);
+  color: #fff;
+}
+
+.stage-fab-pill.has-activity {
+  box-shadow: 0 0 0 2px rgba(129, 201, 149, 0.75);
 }
 
 .inline-actions {

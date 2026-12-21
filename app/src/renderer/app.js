@@ -376,10 +376,45 @@
       const isWinHost = st.hostPlatform === 'win32';
       $('btnSpecialCombo').textContent = isWinHost ? 'Task Mgr' : 'Spotlight';
       $('btnSendSuper').textContent = isWinHost ? '⊞ Win' : '⌘ Cmd';
+
       const audioBtn = $('btnToggleAudio');
-      audioBtn.classList.toggle('hidden', !st.remoteHasAudio);
-      audioBtn.textContent = st.audioMuted ? '🔇 Audio Off' : '🔊 Audio On';
+      audioBtn.textContent = st.audioMuted ? 'Speaker Muted' : 'Speaker On';
       audioBtn.classList.toggle('btn-toggle-active', !st.audioMuted);
+
+      const micBtn = $('btnToggleControllerMic');
+      micBtn.textContent = st.micEnabled ? 'Mic On (Live)' : 'Mic Off';
+      micBtn.classList.toggle('btn-mic-live', Boolean(st.micEnabled));
+
+      const hostAudioLive = Boolean((st.remoteHasSystemAudio && !st.hostSystemAudioMuted) || st.hostMicEnabled);
+      const fabSpeaker = $('btnStageFabSpeaker');
+      if (fabSpeaker) {
+        fabSpeaker.classList.toggle('active', !st.audioMuted);
+        fabSpeaker.classList.toggle('has-activity', Boolean(st.audioMuted && hostAudioLive));
+        fabSpeaker.title = st.audioMuted ? 'Unmute speaker' : 'Mute speaker';
+        fabSpeaker.innerHTML = st.audioMuted
+          ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>'
+          : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>';
+      }
+      const fabMic = $('btnStageFabMic');
+      if (fabMic) {
+        fabMic.classList.toggle('mic-live', Boolean(st.micEnabled));
+        fabMic.title = st.micEnabled ? 'Turn mic off' : 'Turn mic on';
+        fabMic.innerHTML = st.micEnabled
+          ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>'
+          : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"></path><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>';
+      }
+
+      const audioHint = $('stageAudioStatusHint');
+      if (audioHint) {
+        const notes = [];
+        if (st.hostMicEnabled) notes.push('Host mic is ON');
+        if (st.hostSpeakerMuted) notes.push('Host speaker is muted');
+        if (!st.remoteHasSystemAudio) notes.push('No system audio captured');
+        else if (st.hostSystemAudioMuted) notes.push('Host sound is muted');
+        audioHint.textContent = notes.join(' · ');
+        audioHint.classList.toggle('hidden', notes.length === 0);
+      }
+
       renderRemoteScreensSelect(st.remoteScreens, st.activeScreenId);
     } else {
       $('remoteStage').classList.add('hidden');
@@ -459,6 +494,24 @@
       $('sessionModeBadge').className = `badge ${h.allowControl ? 'badge-control' : 'badge-view'}`;
 
       const isWindow = selectedSource?.kind === 'window';
+      const soundBtn = $('btnBannerAudioOut');
+      if (soundBtn) {
+        soundBtn.disabled = !h.hasSystemAudio;
+        soundBtn.textContent = !h.hasSystemAudio
+          ? 'No Sound'
+          : (h.systemAudioMuted ? 'Sound Off' : 'Sound On');
+        soundBtn.classList.toggle('btn-toggle-active', Boolean(h.hasSystemAudio && !h.systemAudioMuted && !h.paused));
+      }
+      const micBtn = $('btnBannerMic');
+      if (micBtn) {
+        micBtn.textContent = h.micEnabled ? 'Mic On' : 'Mic Off';
+        micBtn.classList.toggle('btn-mic-live', Boolean(h.micEnabled));
+      }
+      const speakerBtn = $('btnBannerSpeaker');
+      if (speakerBtn) {
+        speakerBtn.textContent = h.speakerMuted ? 'Speaker Off' : (h.peerMicEnabled ? 'Speaker On · Live' : 'Speaker On');
+        speakerBtn.classList.toggle('btn-toggle-active', Boolean(!h.speakerMuted && h.peerMicEnabled));
+      }
       $('btnBannerToggleControl').classList.toggle('hidden', isWindow);
       $('btnBannerToggleControl').textContent = h.allowControl ? 'Switch to View Only' : 'Enable Control';
       $('btnBannerPause').classList.remove('hidden');
@@ -741,6 +794,15 @@
     });
 
     // Active Host Banner
+    $('btnBannerAudioOut').addEventListener('click', () => hostSession.toggleSystemAudio());
+    $('btnBannerMic').addEventListener('click', async () => {
+      const res = await hostSession.toggleMic();
+      if (!res?.ok && res?.error) {
+        addLog(res.error);
+        alert(res.error);
+      }
+    });
+    $('btnBannerSpeaker').addEventListener('click', () => hostSession.toggleSpeaker());
     $('btnBannerPause').addEventListener('click', () => hostSession.togglePause());
     $('btnBannerToggleControl').addEventListener('click', () => hostSession.toggleAllowControl());
     $('btnBannerDisconnect').addEventListener('click', () => {
@@ -816,6 +878,20 @@
       }
     });
     $('btnToggleAudio').addEventListener('click', () => controllerSession.toggleAudioMute());
+    $('btnStageFabSpeaker')?.addEventListener('click', () => controllerSession.toggleAudioMute());
+    const handleControllerMicToggle = async () => {
+      const res = await controllerSession.toggleMic();
+      if (!res?.ok && res?.error) {
+        addLog(res.error);
+        const hint = $('stageAudioStatusHint');
+        if (hint) {
+          hint.textContent = res.error;
+          hint.classList.remove('hidden');
+        }
+      }
+    };
+    $('btnToggleControllerMic')?.addEventListener('click', handleControllerMicToggle);
+    $('btnStageFabMic')?.addEventListener('click', handleControllerMicToggle);
     $('chkAutoClipboard').addEventListener('change', (e) => controllerSession.setAutoSyncClipboard(e.target.checked));
     $('btnClipPull').addEventListener('click', () => controllerSession.pullRemoteClipboard());
     $('btnClipPush').addEventListener('click', () => controllerSession.pushLocalClipboard());

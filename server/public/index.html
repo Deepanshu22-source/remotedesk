@@ -163,8 +163,25 @@
       </div>
     </div>
 
-    <!-- Floating Keyboard Button (compact edge pill) -->
-    <button id="btnKeyboard" type="button" class="fab-pill fab-kbd" title="Open keyboard" aria-label="Open keyboard">⌨</button>
+    <!-- Floating Speaker, Mic & Keyboard Controls -->
+    <div class="fab-cluster" aria-label="Quick voice and keyboard controls">
+      <button id="btnFabSpeaker" type="button" class="fab-pill" title="Toggle speaker" aria-label="Toggle speaker">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+        </svg>
+      </button>
+      <button id="btnFabMic" type="button" class="fab-pill" title="Toggle microphone" aria-label="Toggle microphone">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+          <line x1="12" y1="19" x2="12" y2="23"></line>
+          <line x1="8" y1="23" x2="16" y2="23"></line>
+        </svg>
+      </button>
+      <button id="btnKeyboard" type="button" class="fab-pill fab-kbd" title="Open keyboard" aria-label="Open keyboard">⌨</button>
+    </div>
 
     <!-- Chrome Remote Desktop Right-Edge Menu Handle -->
     <button id="btnMobileDrawerToggle" type="button" class="drawer-handle" title="Session options" aria-label="Toggle session options">
@@ -239,14 +256,16 @@
       </div>
 
       <div class="mdrawer-section">
-        <div class="mdrawer-title">Display &amp; Audio</div>
+        <div class="mdrawer-title">Display, Audio &amp; Voice</div>
         <div class="grid-2">
           <button id="btnZoomReset" type="button" class="btn btn-tonal btn-sm">Reset 1.0×</button>
           <button id="btnFullscreen" type="button" class="btn btn-tonal btn-sm">Full-screen</button>
         </div>
         <select id="stageScreenSelect" class="mini-select full hidden" title="Switch monitor"></select>
         <select id="stageResSelect" class="mini-select full hidden" title="Resize remote resolution"></select>
-        <button id="btnAudioToggle" type="button" class="btn btn-tonal btn-sm btn-block hidden">🔇 Audio Muted</button>
+        <button id="btnAudioToggle" type="button" class="btn btn-tonal btn-sm btn-block">Speaker Muted</button>
+        <button id="btnMicToggle" type="button" class="btn btn-tonal btn-sm btn-block">Mic Off (Tap to Talk)</button>
+        <div id="mobileAudioHint" class="audio-hint hidden"></div>
       </div>
 
       <div class="mdrawer-section">
@@ -288,6 +307,7 @@
   <button id="btnFileToggle" type="button" class="hidden"></button>
 
   <script src="/socket.io/socket.io.js"></script>
+  <script src="/audioEngine.js"></script>
   <script src="/mobile.js"></script>
 </body>
 </html>

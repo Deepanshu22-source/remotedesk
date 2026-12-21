@@ -66,7 +66,18 @@
       this.remoteCurrentResolution = null;
       this.remoteHasOriginalRes = false;
       this.remoteHasAudio = false;
+      this.remoteHasSystemAudio = false;
+      this.hostSystemAudioMuted = false;
+      this.hostMicEnabled = false;
+      this.hostSpeakerMuted = false;
       this.audioMuted = true;
+      this.micStream = null;
+      this.micTrack = null;
+      this.micEnabled = false;
+      this.audioTransceiver = null;
+      this.relayPlayer = null;
+      this.relayCapturer = null;
+      this.audioRelaySeq = 0;
       this.lastFramesDecoded = 0;
       this.lastStatsTime = 0;
       this.lastMoveSentAt = 0;
@@ -124,6 +135,16 @@
               await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
             } catch {
               // ignore stale candidates
+            }
+          }
+          const audioTr = this.pc.getTransceivers().find(
+            (t) => t.receiver?.track?.kind === 'audio' || t.sender?.track?.kind === 'audio'
+          );
+          if (audioTr) {
+            this.audioTransceiver = audioTr;
+            try { audioTr.direction = 'sendrecv'; } catch { /* noop */ }
+            if (this.micEnabled && this.micTrack) {
+              await audioTr.sender.replaceTrack(this.micTrack).catch(() => {});
             }
           }
           const answer = await this.pc.createAnswer();
@@ -186,6 +207,18 @@
         this._handleControlMessage(data.payload);
       });
 
+      this.socket.on('webrtc:fallback-audio', (data) => {
+        if (!this.sessionId || data?.sessionId !== this.sessionId) return;
+        if (this.audioMuted || this._isWebRtcConnected()) return;
+        if (!this.relayPlayer && global.RemoteDeskAudio) {
+          this.relayPlayer = new global.RemoteDeskAudio.PcmStreamPlayer({ muted: this.audioMuted });
+        }
+        this.relayPlayer?.playChunk({
+          pcm16: data.pcm16,
+          sampleRate: data.sampleRate || 16000,
+        });
+      });
+
       this.socket.on('host:session-state', (data) => {
         if (!this.sessionId || data?.sessionId !== this.sessionId) return;
         if (typeof data.paused === 'boolean') this.hostPaused = data.paused;
@@ -213,19 +246,176 @@
         remoteScreens: this.remoteScreens,
         activeScreenId: this.activeScreenId,
         remoteHasAudio: this.remoteHasAudio,
+        remoteHasSystemAudio: this.remoteHasSystemAudio,
+        hostSystemAudioMuted: this.hostSystemAudioMuted,
+        hostMicEnabled: this.hostMicEnabled,
+        hostSpeakerMuted: this.hostSpeakerMuted,
         audioMuted: this.audioMuted,
+        micEnabled: this.micEnabled,
         autoSyncClipboard: this.autoSyncClipboard,
       };
+    }
+
+    _isWebRtcConnected() {
+      return Boolean(
+        this.pc &&
+        (this.pc.connectionState === 'connected' || this.pc.iceConnectionState === 'connected' || this.pc.iceConnectionState === 'completed')
+      );
+    }
+
+    _sendSessionSignal(payload) {
+      if (!this.sessionId) return;
+      if (this.dataChannel && this.dataChannel.readyState === 'open') {
+        try {
+          this.dataChannel.send(JSON.stringify(payload));
+          return;
+        } catch {
+          // fall through to socket relay
+        }
+      }
+      if (this.socket?.connected) {
+        this.socket.emit('webrtc:fallback-control', {
+          sessionId: this.sessionId,
+          payload,
+        });
+      }
+    }
+
+    _sendViewerAudioState() {
+      this._sendSessionSignal({
+        type: 'viewer-audio-state',
+        listening: !this.audioMuted,
+        micEnabled: Boolean(this.micEnabled),
+      });
     }
 
     toggleAudioMute() {
       this.audioMuted = !this.audioMuted;
       this.videoEl.muted = this.audioMuted;
+      if (!this.relayPlayer && global.RemoteDeskAudio) {
+        this.relayPlayer = new global.RemoteDeskAudio.PcmStreamPlayer({ muted: this.audioMuted });
+      }
+      this.relayPlayer?.setMuted(this.audioMuted);
       if (!this.audioMuted) {
+        this.relayPlayer?.unlock();
         this.videoEl.play().catch(() => {});
       }
+      this._sendViewerAudioState();
       this.onEvent('session-updated', this.getState());
       return this.audioMuted;
+    }
+
+    async toggleMic() {
+      if (!this.sessionId) return { ok: false, error: 'No active session' };
+      if (this.micEnabled || this.micStream) {
+        this.micEnabled = false;
+        if (this.relayCapturer) {
+          this.relayCapturer.destroy();
+          this.relayCapturer = null;
+        }
+        if (this.audioTransceiver?.sender) {
+          try { await this.audioTransceiver.sender.replaceTrack(null); } catch { /* noop */ }
+        }
+        if (this.micStream) {
+          for (const t of this.micStream.getTracks()) {
+            try { t.stop(); } catch { /* noop */ }
+          }
+          this.micStream = null;
+        }
+        this.micTrack = null;
+        this._sendViewerAudioState();
+        this.onEvent('session-updated', this.getState());
+        return { ok: true, enabled: false };
+      }
+
+      if (window.remoteDesk?.requestMicAccess) {
+        const perm = await window.remoteDesk.requestMicAccess();
+        if (!perm?.granted) {
+          return {
+            ok: false,
+            error: perm?.status === 'denied' || perm?.status === 'restricted'
+              ? 'Microphone permission denied. Allow RemoteDesk in System Settings → Privacy & Security → Microphone.'
+              : 'Microphone permission was not granted.',
+          };
+        }
+      }
+
+      const activeSessionId = this.sessionId;
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+      } catch (err) {
+        return { ok: false, error: `Could not access microphone: ${err.message}` };
+      }
+
+      if (!this.sessionId || this.sessionId !== activeSessionId) {
+        for (const t of stream.getTracks()) {
+          try { t.stop(); } catch { /* noop */ }
+        }
+        return { ok: false, error: 'Session ended' };
+      }
+
+      this.micStream = stream;
+      this.micTrack = stream.getAudioTracks()[0] || null;
+      if (!this.micTrack) {
+        for (const t of stream.getTracks()) t.stop();
+        this.micStream = null;
+        return { ok: false, error: 'No microphone track available' };
+      }
+
+      this.micTrack.addEventListener('ended', () => {
+        if (this.micEnabled && this.micStream === stream) {
+          this.micEnabled = false;
+          this.micTrack = null;
+          this.micStream = null;
+          if (this.relayCapturer) {
+            this.relayCapturer.destroy();
+            this.relayCapturer = null;
+          }
+          this._sendViewerAudioState();
+          this.onEvent('session-updated', this.getState());
+        }
+      });
+
+      if (this.audioTransceiver?.sender) {
+        try { await this.audioTransceiver.sender.replaceTrack(this.micTrack); } catch { /* noop */ }
+      }
+
+      if (global.RemoteDeskAudio) {
+        if (this.relayCapturer) this.relayCapturer.destroy();
+        this.relayCapturer = new global.RemoteDeskAudio.PcmChunkCapturer({
+          stream,
+          shouldCapture: () => Boolean(
+            this.sessionId &&
+            this.socket?.connected &&
+            this.micEnabled &&
+            !this._isWebRtcConnected() &&
+            !this.hostSpeakerMuted
+          ),
+          onChunk: ({ pcm16, sampleRate }) => {
+            if (!this.sessionId || !this.socket?.connected) return;
+            this.audioRelaySeq += 1;
+            this.socket.emit('webrtc:fallback-audio', {
+              sessionId: this.sessionId,
+              seq: this.audioRelaySeq,
+              sampleRate,
+              pcm16: global.RemoteDeskAudio.encodePcm16Base64(pcm16),
+            });
+          },
+        });
+      }
+
+      this.micEnabled = true;
+      this._sendViewerAudioState();
+      this.onEvent('session-updated', this.getState());
+      return { ok: true, enabled: true };
     }
 
     requestSwitchScreen(screenId) {
@@ -388,6 +578,9 @@
       this.pc.ondatachannel = (event) => {
         if (event.channel.label === 'control') {
           this.dataChannel = event.channel;
+          this.dataChannel.onopen = () => {
+            this._sendViewerAudioState();
+          };
           this.dataChannel.onmessage = (msgEvent) => {
             if (typeof msgEvent.data !== 'string') return;
             let msg;
@@ -453,6 +646,18 @@
         });
       } else if (msg.type === 'audio-status') {
         this.remoteHasAudio = Boolean(msg.hasAudio);
+        if (msg.hasSystemAudio !== undefined) {
+          this.remoteHasSystemAudio = Boolean(msg.hasSystemAudio);
+        }
+        if (msg.systemAudioMuted !== undefined) {
+          this.hostSystemAudioMuted = Boolean(msg.systemAudioMuted);
+        }
+        if (msg.hostMicEnabled !== undefined) {
+          this.hostMicEnabled = Boolean(msg.hostMicEnabled);
+        }
+        if (msg.hostSpeakerMuted !== undefined) {
+          this.hostSpeakerMuted = Boolean(msg.hostSpeakerMuted);
+        }
         this.onEvent('session-updated', this.getState());
       } else if (msg.type === 'clipboard-data' && typeof msg.text === 'string') {
         this.lastLocalClipboard = msg.text;
@@ -643,7 +848,28 @@
       this.remoteCurrentResolution = null;
       this.remoteHasOriginalRes = false;
       this.remoteHasAudio = false;
+      this.remoteHasSystemAudio = false;
+      this.hostSystemAudioMuted = false;
+      this.hostMicEnabled = false;
+      this.hostSpeakerMuted = false;
       this.audioMuted = true;
+      this.micEnabled = false;
+      this.audioTransceiver = null;
+      if (this.relayCapturer) {
+        this.relayCapturer.destroy();
+        this.relayCapturer = null;
+      }
+      if (this.relayPlayer) {
+        this.relayPlayer.destroy();
+        this.relayPlayer = null;
+      }
+      if (this.micStream) {
+        for (const t of this.micStream.getTracks()) {
+          try { t.stop(); } catch { /* noop */ }
+        }
+        this.micStream = null;
+      }
+      this.micTrack = null;
       this.usingFallback = false;
       this.fallbackFrameCount = 0;
       this.remoteMediaStream = null;

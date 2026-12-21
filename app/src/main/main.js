@@ -42,6 +42,7 @@ function loadDefaultSignalingUrl() {
 
 // Enable macOS ScreenCaptureKit loopback audio when supported by Electron/Chromium.
 app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 function getLanIpv4List() {
   const interfaces = os.networkInterfaces();
@@ -219,6 +220,7 @@ function getPermissionStatus() {
       platform: process.platform,
       screen: 'granted',
       accessibility: true,
+      microphone: 'granted',
     };
   }
   let screenStatus = 'unknown';
@@ -233,10 +235,17 @@ function getPermissionStatus() {
   } catch {
     accessibility = false;
   }
+  let microphone = 'unknown';
+  try {
+    microphone = systemPreferences.getMediaAccessStatus('microphone');
+  } catch {
+    microphone = 'unknown';
+  }
   return {
     platform: process.platform,
     screen: screenStatus,
     accessibility,
+    microphone,
   };
 }
 
@@ -245,6 +254,7 @@ function openPermissionSettings(kind) {
   const urls = {
     screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
     accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+    microphone: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
   };
   const target = urls[kind];
   if (!target) return false;
@@ -488,6 +498,24 @@ function registerIpcHandlers() {
 
   ipcMain.handle('permissions:status', () => getPermissionStatus());
   ipcMain.handle('permissions:open', (_event, kind) => openPermissionSettings(kind));
+  ipcMain.handle('permissions:request-mic', async () => {
+    if (process.platform !== 'darwin') {
+      return { granted: true, status: 'granted' };
+    }
+    try {
+      const status = systemPreferences.getMediaAccessStatus('microphone');
+      if (status === 'granted') {
+        return { granted: true, status: 'granted' };
+      }
+      if (status === 'not-determined') {
+        const granted = await systemPreferences.askForMediaAccess('microphone');
+        return { granted: Boolean(granted), status: granted ? 'granted' : 'denied' };
+      }
+      return { granted: false, status };
+    } catch {
+      return { granted: false, status: 'unknown' };
+    }
+  });
 
   ipcMain.handle('capture:list-sources', async () => {
     const displays = screen.getAllDisplays();

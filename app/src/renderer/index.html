@@ -41,6 +41,9 @@
         <span id="sessionModeBadge" class="badge badge-control">Full Control</span>
       </div>
       <div class="session-banner-actions">
+        <button id="btnBannerAudioOut" type="button" class="btn btn-tonal btn-sm">Sound On</button>
+        <button id="btnBannerMic" type="button" class="btn btn-tonal btn-sm">Mic Off</button>
+        <button id="btnBannerSpeaker" type="button" class="btn btn-tonal btn-sm">Speaker On</button>
         <button id="btnBannerToggleControl" class="btn btn-text btn-sm hidden">Switch to View Only</button>
         <button id="btnBannerPause" class="btn btn-warning btn-sm hidden">Pause</button>
         <button id="btnBannerDisconnect" class="btn btn-danger btn-sm">Stop Sharing</button>
@@ -358,6 +361,25 @@
       </div>
     </div>
 
+    <!-- Floating quick Speaker / Mic pills -->
+    <div class="stage-fab-cluster" aria-label="Voice controls">
+      <button id="btnStageFabSpeaker" type="button" class="stage-fab-pill" title="Toggle speaker" aria-label="Toggle speaker">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+        </svg>
+      </button>
+      <button id="btnStageFabMic" type="button" class="stage-fab-pill" title="Toggle microphone" aria-label="Toggle microphone">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+          <line x1="12" y1="19" x2="12" y2="23"></line>
+          <line x1="8" y1="23" x2="16" y2="23"></line>
+        </svg>
+      </button>
+    </div>
+
     <!-- Chrome Remote Desktop signature right-edge handle -->
     <button id="btnDrawerToggle" type="button" class="drawer-handle" title="Session options" aria-label="Toggle session options">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -379,11 +401,13 @@
       </div>
 
       <div class="drawer-section">
-        <div class="drawer-section-title">Display &amp; Audio</div>
+        <div class="drawer-section-title">Display, Audio &amp; Voice</div>
         <button id="btnFullscreen" type="button" class="btn btn-tonal btn-sm btn-block">Full-screen</button>
         <select id="selectRemoteScreen" class="compact-select full hidden" title="Switch remote display"></select>
         <select id="selectRemoteResolution" class="compact-select full hidden" title="Resize remote display resolution"></select>
-        <button id="btnToggleAudio" type="button" class="btn btn-tonal btn-sm btn-block hidden">Muted</button>
+        <button id="btnToggleAudio" type="button" class="btn btn-tonal btn-sm btn-block">Speaker Muted</button>
+        <button id="btnToggleControllerMic" type="button" class="btn btn-tonal btn-sm btn-block">Mic Off</button>
+        <div id="stageAudioStatusHint" class="audio-status-hint hidden"></div>
       </div>
 
       <div class="drawer-section">
@@ -479,8 +503,11 @@
     </div>
   </div>
 
+  <audio id="hostIncomingAudio" autoplay class="hidden"></audio>
+
   <script src="../../node_modules/socket.io-client/dist/socket.io.min.js"></script>
   <script src="coordMath.js"></script>
+  <script src="audioEngine.js"></script>
   <script src="fileTransfer.js"></script>
   <script src="hostSession.js"></script>
   <script src="controllerSession.js"></script>

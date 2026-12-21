@@ -253,6 +253,9 @@ describe('RemoteDesk signaling server', () => {
     const jsRes = await fetch(`${baseUrl}/mobile.js`);
     assert.equal(jsRes.status, 200);
 
+    const audioEngineRes = await fetch(`${baseUrl}/audioEngine.js`);
+    assert.equal(audioEngineRes.status, 200);
+
     const sioRes = await fetch(`${baseUrl}/socket.io/socket.io.js`);
     assert.equal(sioRes.status, 200);
 
@@ -534,6 +537,83 @@ describe('RemoteDesk signaling server', () => {
       const ctrl = await ctrlP;
       assert.equal(ctrl.payload.type, 'click');
       assert.equal(outsiderDelivered, false);
+    } finally {
+      host.disconnect();
+      controller.disconnect();
+      outsider.disconnect();
+    }
+  });
+
+  it('relays bidirectional fallback audio only between paired session peers and drops oversized chunks', async () => {
+    const host = await connectClient(baseUrl);
+    const controller = await connectClient(baseUrl);
+    const outsider = await connectClient(baseUrl);
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '667788',
+        hostName: 'Audio Relay Host',
+      });
+      const incomingP = waitForEvent(host, 'host:incoming-request');
+      await emitAck(controller, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        pin: '667788',
+        controllerName: 'Phone Mic',
+      });
+      const incoming = await incomingP;
+
+      const hostApprovedP = waitForEvent(host, 'session:approved');
+      await emitAck(host, 'host:respond-request', {
+        requestId: incoming.requestId,
+        accepted: true,
+        allowControl: false,
+      });
+      const { sessionId } = await hostApprovedP;
+
+      // Outsider and oversized chunks must be dropped.
+      let badDelivered = false;
+      const badListener = (d) => {
+        if (d?.seq === 1 || d?.seq === 2) badDelivered = true;
+      };
+      controller.on('webrtc:fallback-audio', badListener);
+      outsider.emit('webrtc:fallback-audio', {
+        sessionId,
+        seq: 1,
+        sampleRate: 16000,
+        pcm16: 'AAAA',
+      });
+      host.emit('webrtc:fallback-audio', {
+        sessionId,
+        seq: 2,
+        sampleRate: 16000,
+        pcm16: 'A'.repeat(40_000),
+      });
+
+      // Host -> Controller audio chunk.
+      const hostToCtrlP = waitForEvent(controller, 'webrtc:fallback-audio');
+      host.emit('webrtc:fallback-audio', {
+        sessionId,
+        seq: 3,
+        sampleRate: 16000,
+        pcm16: 'AQACAAMA',
+      });
+      const downAudio = await hostToCtrlP;
+      controller.off('webrtc:fallback-audio', badListener);
+      assert.equal(downAudio.seq, 3);
+      assert.equal(downAudio.sampleRate, 16000);
+      assert.equal(downAudio.pcm16, 'AQACAAMA');
+      assert.equal(badDelivered, false);
+
+      // Controller -> Host mic audio chunk (works even in View-Only mode!).
+      const ctrlToHostP = waitForEvent(host, 'webrtc:fallback-audio');
+      controller.emit('webrtc:fallback-audio', {
+        sessionId,
+        seq: 4,
+        sampleRate: 16000,
+        pcm16: 'BAAFAAGA',
+      });
+      const upAudio = await ctrlToHostP;
+      assert.equal(upAudio.seq, 4);
+      assert.equal(upAudio.pcm16, 'BAAFAAGA');
     } finally {
       host.disconnect();
       controller.disconnect();

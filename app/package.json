@@ -66,7 +66,8 @@
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
         "NSScreenCaptureUsageDescription": "RemoteDesk needs Screen Recording permission to stream your selected screen or window during an approved remote session.",
-        "NSAccessibilityUsageDescription": "RemoteDesk needs Accessibility permission to execute mouse and keyboard input when you explicitly allow remote control."
+        "NSAccessibilityUsageDescription": "RemoteDesk needs Accessibility permission to execute mouse and keyboard input when you explicitly allow remote control.",
+        "NSMicrophoneUsageDescription": "RemoteDesk uses your microphone only when you explicitly turn Mic ON during a remote session."
       }
     },
     "afterSign": "scripts/notarize.js",

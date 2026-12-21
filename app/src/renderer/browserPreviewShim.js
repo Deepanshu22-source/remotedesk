@@ -124,8 +124,10 @@
       platform: 'darwin',
       screen: 'granted',
       accessibility: true,
+      microphone: 'granted',
     }),
     openPermissionSettings: async () => true,
+    requestMicAccess: async () => ({ granted: true, status: 'granted' }),
     listSources: async () => [
       {
         id: 'screen:0:0',

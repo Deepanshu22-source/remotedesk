@@ -423,6 +423,20 @@ function createSignalingServer(options = {}) {
       });
     });
 
+    socket.on('webrtc:fallback-audio', (payload) => {
+      const target = rooms.getRelayTarget(socket.id, payload?.sessionId);
+      if (!target || typeof payload?.pcm16 !== 'string') return;
+      if (payload.pcm16.length > 32_768) return;
+      const sampleRate = Number(payload.sampleRate) || 16000;
+      if (sampleRate < 8000 || sampleRate > 48000) return;
+      io.to(target.targetSocketId).volatile.emit('webrtc:fallback-audio', {
+        sessionId: target.session.sessionId,
+        seq: Number(payload.seq) || 0,
+        sampleRate,
+        pcm16: payload.pcm16,
+      });
+    });
+
     socket.on('host:session-state', (payload) => {
       const session = rooms.updateSessionState(socket.id, payload);
       if (!session) return;
