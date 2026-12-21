@@ -15,6 +15,8 @@
   let lastHostSavedFile = '';
   let lastControllerSavedFile = '';
   let didAutoStartHosting = false;
+  let updateDismissedVersion = '';
+  let currentUpdaterState = null;
 
   function shortcutLabel(kind) {
     const isMac = appInfo?.platform === 'darwin';
@@ -723,6 +725,39 @@
       addLog(enabled ? 'Auto-start hosting enabled.' : 'Auto-start hosting disabled.');
     });
 
+    $('chkAutoCheckUpdates')?.addEventListener('change', async (e) => {
+      const enabled = e.target.checked;
+      settings = await window.remoteDesk.saveSettings({ autoCheckUpdates: String(enabled) });
+    });
+
+    const triggerUpdateAction = async () => {
+      if (currentUpdaterState?.status === 'available') {
+        const res = await window.remoteDesk.installUpdate();
+        if (!res?.ok && res?.error) {
+          addLog(`Update error: ${res.error}`);
+          renderUpdaterState({ ...(currentUpdaterState || {}), status: 'error', error: res.error });
+        }
+      } else {
+        const next = await window.remoteDesk.checkForUpdates();
+        updateDismissedVersion = '';
+        renderUpdaterState(next);
+      }
+    };
+    $('btnCheckUpdates')?.addEventListener('click', triggerUpdateAction);
+    $('btnBannerInstallUpdate')?.addEventListener('click', async () => {
+      const res = await window.remoteDesk.installUpdate();
+      if (!res?.ok && res?.error) {
+        addLog(`Update error: ${res.error}`);
+        renderUpdaterState({ ...(currentUpdaterState || {}), status: 'error', error: res.error });
+      }
+    });
+    $('btnBannerDismissUpdate')?.addEventListener('click', () => {
+      if (currentUpdaterState?.latestVersion) {
+        updateDismissedVersion = currentUpdaterState.latestVersion;
+      }
+      $('updateBanner')?.classList.add('hidden');
+    });
+
     $('btnRelaunchAdmin').addEventListener('click', async () => {
       const res = await window.remoteDesk.relaunchAsAdmin();
       if (!res?.ok) addLog(`Elevation failed: ${res?.error || 'cancelled'}`);
@@ -992,6 +1027,94 @@
     });
   }
 
+  function renderUpdaterState(st) {
+    if (!st) return;
+    currentUpdaterState = st;
+    const versionLabel = $('lblCurrentVersion');
+    const statusLabel = $('lblUpdateStatus');
+    const checkBtn = $('btnCheckUpdates');
+    const banner = $('updateBanner');
+    const bannerText = $('updateBannerText');
+    const progressWrap = $('updateProgressWrap');
+    const progressFill = $('updateProgressFill');
+    const installBtn = $('btnBannerInstallUpdate');
+    const dismissBtn = $('btnBannerDismissUpdate');
+
+    if (versionLabel) {
+      versionLabel.textContent = `RemoteDesk v${st.currentVersion || appInfo?.version || '1.0.0'}`;
+    }
+
+    const busy = st.status === 'checking' || st.status === 'downloading' || st.status === 'installing';
+    if (checkBtn) {
+      checkBtn.disabled = busy;
+      if (st.status === 'available') {
+        checkBtn.textContent = `Update to v${st.latestVersion}`;
+        checkBtn.className = 'btn btn-primary btn-sm';
+      } else if (st.status === 'checking') {
+        checkBtn.textContent = 'Checking…';
+        checkBtn.className = 'btn btn-tonal btn-sm';
+      } else if (st.status === 'downloading') {
+        checkBtn.textContent = `Downloading ${st.percent || 0}%`;
+        checkBtn.className = 'btn btn-tonal btn-sm';
+      } else if (st.status === 'installing') {
+        checkBtn.textContent = 'Installing…';
+        checkBtn.className = 'btn btn-tonal btn-sm';
+      } else {
+        checkBtn.textContent = 'Check for Updates';
+        checkBtn.className = 'btn btn-tonal btn-sm';
+      }
+    }
+
+    if (statusLabel) {
+      if (st.status === 'available') {
+        statusLabel.textContent = `Update v${st.latestVersion} is ready. Click to download, verify SHA-256, and restart.`;
+      } else if (st.status === 'checking') {
+        statusLabel.textContent = 'Checking GitHub Releases for updates…';
+      } else if (st.status === 'downloading') {
+        statusLabel.textContent = `Downloading v${st.latestVersion}: ${st.percent || 0}%`;
+      } else if (st.status === 'installing') {
+        statusLabel.textContent = `Verifying & installing v${st.latestVersion} — RemoteDesk will restart automatically.`;
+      } else if (st.status === 'up-to-date') {
+        statusLabel.textContent = `You're up to date (v${st.currentVersion}).`;
+      } else if (st.status === 'error') {
+        statusLabel.textContent = st.error || 'Could not check for updates.';
+      } else {
+        statusLabel.textContent = 'Checks GitHub Releases automatically without interrupting active sessions.';
+      }
+    }
+
+    if (!banner) return;
+    const showBanner =
+      (st.status === 'available' && updateDismissedVersion !== st.latestVersion) ||
+      st.status === 'downloading' ||
+      st.status === 'installing';
+    banner.classList.toggle('hidden', !showBanner);
+    if (!showBanner) return;
+
+    if (st.status === 'available') {
+      bannerText.textContent = `RemoteDesk v${st.latestVersion} is available (you have v${st.currentVersion}).`;
+      progressWrap?.classList.add('hidden');
+      installBtn?.classList.remove('hidden');
+      if (installBtn) {
+        installBtn.disabled = false;
+        installBtn.textContent = 'Update & Restart';
+      }
+      dismissBtn?.classList.remove('hidden');
+    } else if (st.status === 'downloading') {
+      bannerText.textContent = `Downloading v${st.latestVersion}… ${st.percent || 0}%`;
+      progressWrap?.classList.remove('hidden');
+      if (progressFill) progressFill.style.width = `${st.percent || 0}%`;
+      installBtn?.classList.add('hidden');
+      dismissBtn?.classList.add('hidden');
+    } else if (st.status === 'installing') {
+      bannerText.textContent = `Verifying & installing v${st.latestVersion} — restarting…`;
+      progressWrap?.classList.remove('hidden');
+      if (progressFill) progressFill.style.width = '100%';
+      installBtn?.classList.add('hidden');
+      dismissBtn?.classList.add('hidden');
+    }
+  }
+
   async function init() {
     appInfo = await window.remoteDesk.getAppInfo();
     settings = await window.remoteDesk.getSettings();
@@ -1009,6 +1132,9 @@
     $('chkAllowResize').checked = settings.allowResolutionResize !== 'false';
     $('chkLaunchAtLogin').checked = settings.launchAtLogin === 'true';
     $('chkAutoStartHosting').checked = settings.autoStartHosting === 'true';
+    if ($('chkAutoCheckUpdates')) {
+      $('chkAutoCheckUpdates').checked = settings.autoCheckUpdates !== 'false';
+    }
     $('chkUnattendedEnabled').checked = settings.unattendedEnabled === 'true';
     $('inputUnattendedPassword').value = settings.unattendedPassword || '';
 
@@ -1129,6 +1255,13 @@
     renderSavedDevices();
     updateHostUI();
     updateControllerUI();
+
+    if (window.remoteDesk.onUpdaterState) {
+      window.remoteDesk.onUpdaterState(renderUpdaterState);
+    }
+    if (window.remoteDesk.getUpdaterState) {
+      window.remoteDesk.getUpdaterState().then(renderUpdaterState).catch(() => {});
+    }
 
     if (!appInfo.isSmoke) {
       await refreshPermissions();

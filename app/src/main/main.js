@@ -22,6 +22,7 @@ const { InputController } = require('./inputController');
 const { FileReceiver } = require('./fileReceiver');
 const { checkElevation, relaunchAsAdmin } = require('./elevation');
 const { DisplayResizer } = require('./displayResizer');
+const { AutoUpdater } = require('./autoUpdater');
 const QRCode = require('qrcode');
 
 function loadDefaultSignalingUrl() {
@@ -104,6 +105,7 @@ const DEFAULT_SETTINGS = {
   allowResolutionResize: 'true',
   launchAtLogin: 'false',
   autoStartHosting: 'false',
+  autoCheckUpdates: 'true',
 };
 
 let keepAwakeBlockerId = null;
@@ -142,6 +144,7 @@ let downloadsDir = '';
 let hostFileReceiver = null;
 let controllerFileReceiver = null;
 const displayResizer = new DisplayResizer();
+let autoUpdater = null;
 
 function canHostResizeDisplay() {
   return Boolean(
@@ -328,6 +331,23 @@ function updateTrayUI() {
       },
     },
     { type: 'separator' },
+    {
+      label: autoUpdater?.getState().status === 'available'
+        ? `Install Update v${autoUpdater.getState().latestVersion}…`
+        : 'Check for Updates…',
+      click: () => {
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+        if (autoUpdater?.getState().status === 'available') {
+          autoUpdater.downloadAndInstall().catch(() => {});
+        } else {
+          autoUpdater?.checkForUpdates().catch(() => {});
+        }
+      },
+    },
     {
       label: 'Quit RemoteDesk',
       click: () => {
@@ -656,6 +676,16 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('display:restore', () => displayResizer.restoreOriginal());
 
+  ipcMain.handle('updater:get-state', () =>
+    autoUpdater ? autoUpdater.getState() : { status: 'idle', currentVersion: app.getVersion() }
+  );
+  ipcMain.handle('updater:check', () =>
+    autoUpdater ? autoUpdater.checkForUpdates() : { status: 'idle', currentVersion: app.getVersion() }
+  );
+  ipcMain.handle('updater:install', () =>
+    autoUpdater ? autoUpdater.downloadAndInstall() : { ok: false, error: 'Updater unavailable' }
+  );
+
   ipcMain.on('host:session-state', (_event, next) => {
     const wasActive = hostState.active;
     const isWindowShare = selectedSource?.kind === 'window';
@@ -747,10 +777,37 @@ app.whenReady().then(() => {
   hostFileReceiver = new FileReceiver({ baseDir: downloadsDir });
   controllerFileReceiver = new FileReceiver({ baseDir: downloadsDir });
   nutLoadResult = inputController.load();
+  autoUpdater = new AutoUpdater({
+    currentVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    tempRoot: app.getPath('temp'),
+    onStateChange: (state) => {
+      mainWindow?.webContents.send('updater:state', state);
+      updateTrayUI();
+    },
+    requestQuitAndInstall: () => {
+      isQuitting = true;
+      setTimeout(() => app.quit(), 120);
+    },
+  });
   setupDisplayMediaHandler();
   registerIpcHandlers();
   createTray();
   createMainWindow();
+
+  if (!IS_SMOKE) {
+    setTimeout(() => {
+      if (readSettings().autoCheckUpdates !== 'false') {
+        autoUpdater?.checkForUpdates().catch(() => {});
+      }
+    }, 4000);
+    const updateTimer = setInterval(() => {
+      if (readSettings().autoCheckUpdates !== 'false') {
+        autoUpdater?.checkForUpdates().catch(() => {});
+      }
+    }, 4 * 60 * 60 * 1000);
+    updateTimer.unref?.();
+  }
 
   screen.on('display-metrics-changed', () => {
     if (selectedSource?.kind === 'screen') {

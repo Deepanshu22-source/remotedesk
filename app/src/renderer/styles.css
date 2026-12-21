@@ -139,6 +139,44 @@ html, body {
   border-bottom-color: rgba(253, 214, 99, 0.45);
 }
 
+/* Non-intrusive Auto-Update Strip */
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 8px 20px;
+  background: rgba(26, 115, 232, 0.18);
+  border-bottom: 1px solid rgba(138, 180, 248, 0.42);
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
+.update-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-weight: 500;
+}
+
+.update-progress-wrap {
+  width: 140px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.15s ease;
+}
+
 .session-banner-left,
 .session-banner-actions {
   display: flex;

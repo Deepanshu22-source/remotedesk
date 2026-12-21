@@ -33,6 +33,20 @@
       </div>
     </header>
 
+    <!-- Non-intrusive In-App Auto-Update Strip -->
+    <div id="updateBanner" class="update-banner hidden" role="status" aria-live="polite">
+      <div class="update-banner-left">
+        <span id="updateBannerText">A new version of RemoteDesk is available.</span>
+        <div id="updateProgressWrap" class="update-progress-wrap hidden">
+          <div id="updateProgressFill" class="update-progress-fill"></div>
+        </div>
+      </div>
+      <div class="session-banner-actions">
+        <button id="btnBannerInstallUpdate" type="button" class="btn btn-primary btn-sm">Update &amp; Restart</button>
+        <button id="btnBannerDismissUpdate" type="button" class="btn btn-text btn-sm">Later</button>
+      </div>
+    </div>
+
     <!-- Persistent Host Transparency Bar (visible whenever a session is live) -->
     <div id="activeSessionBanner" class="session-banner hidden" role="status" aria-live="polite">
       <div class="session-banner-left">
@@ -342,6 +356,21 @@
               <summary class="log-summary">Session activity log</summary>
               <div id="hostLog" class="log-entries"></div>
             </details>
+
+            <div class="card">
+              <div class="card-top">
+                <div>
+                  <h2>App updates</h2>
+                  <p id="lblCurrentVersion" class="card-desc">RemoteDesk</p>
+                </div>
+                <button id="btnCheckUpdates" type="button" class="btn btn-tonal btn-sm">Check for Updates</button>
+              </div>
+              <p id="lblUpdateStatus" class="field-hint">Checks GitHub Releases automatically without interrupting active sessions.</p>
+              <label class="toggle-row">
+                <input id="chkAutoCheckUpdates" type="checkbox" checked />
+                <span>Automatically check for updates on launch</span>
+              </label>
+            </div>
           </section>
         </div>
       </main>

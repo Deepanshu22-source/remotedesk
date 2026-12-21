@@ -26,6 +26,7 @@
       allowResolutionResize: 'true',
       launchAtLogin: 'false',
       autoStartHosting: 'false',
+      autoCheckUpdates: 'true',
     };
   }
 
@@ -190,6 +191,22 @@
     notifyIncomingRequest: () => {},
     reportSmokeResult: () => {},
     onTrayAction: () => () => {},
+    getUpdaterState: async () => ({
+      status: 'up-to-date',
+      currentVersion: '1.0.8',
+      latestVersion: '1.0.8',
+      percent: 0,
+      error: '',
+    }),
+    checkForUpdates: async () => ({
+      status: 'up-to-date',
+      currentVersion: '1.0.8',
+      latestVersion: '1.0.8',
+      percent: 0,
+      error: '',
+    }),
+    installUpdate: async () => ({ ok: false, error: 'Desktop app only' }),
+    onUpdaterState: () => () => {},
   };
 
   function injectMobileSwitchLink() {

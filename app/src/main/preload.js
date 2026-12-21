@@ -38,4 +38,13 @@ contextBridge.exposeInMainWorld('remoteDesk', {
     ipcRenderer.on('tray:action', handler);
     return () => ipcRenderer.removeListener('tray:action', handler);
   },
+  getUpdaterState: () => ipcRenderer.invoke('updater:get-state'),
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  installUpdate: () => ipcRenderer.invoke('updater:install'),
+  onUpdaterState: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, state) => callback(state);
+    ipcRenderer.on('updater:state', handler);
+    return () => ipcRenderer.removeListener('updater:state', handler);
+  },
 });
