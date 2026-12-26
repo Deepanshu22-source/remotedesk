@@ -198,17 +198,20 @@ jobs:
           mkdir -p release-assets
           DMG_FILE="$(find artifacts/RemoteDesk-macOS-dmg -name '*.dmg' | head -n 1)"
           ZIP_FILE="$(find artifacts/RemoteDesk-macOS-dmg -name '*.zip' | head -n 1)"
-          EXE_FILE="$(find artifacts/RemoteDesk-Windows-exe -name '*.exe' ! -iname '*uninstaller*' | head -n 1)"
+          EXE_FILE="$(find artifacts/RemoteDesk-Windows-exe -name 'RemoteDesk-Setup-*.exe' | head -n 1)"
+          PORTABLE_FILE="$(find artifacts/RemoteDesk-Windows-exe -name 'RemoteDesk-Portable-*.exe' | head -n 1)"
           APK_FILE="$(find artifacts/RemoteDesk-Android-apk -name '*.apk' | head -n 1)"
           test -n "$DMG_FILE"
           test -n "$ZIP_FILE"
           test -n "$EXE_FILE"
+          test -n "$PORTABLE_FILE"
           test -n "$APK_FILE"
           cp "$DMG_FILE" release-assets/RemoteDesk-Mac.dmg
           cp "$ZIP_FILE" release-assets/RemoteDesk-Mac.zip
           cp "$EXE_FILE" release-assets/RemoteDesk-Windows-Setup.exe
+          cp "$PORTABLE_FILE" release-assets/RemoteDesk-Windows-Portable.exe
           cp "$APK_FILE" release-assets/RemoteDesk-Android.apk
-          (cd release-assets && sha256sum RemoteDesk-Mac.dmg RemoteDesk-Mac.zip RemoteDesk-Windows-Setup.exe RemoteDesk-Android.apk > SHA256SUMS.txt)
+          (cd release-assets && sha256sum RemoteDesk-Mac.dmg RemoteDesk-Mac.zip RemoteDesk-Windows-Setup.exe RemoteDesk-Windows-Portable.exe RemoteDesk-Android.apk > SHA256SUMS.txt)
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
       - name: Publish GitHub Release

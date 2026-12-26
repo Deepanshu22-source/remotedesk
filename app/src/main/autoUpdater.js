@@ -96,7 +96,7 @@ function selectReleaseAsset(assets, platform = process.platform, repo = DEFAULT_
   } else if (platform === 'win32') {
     chosen =
       trusted.find((a) => a.name.toLowerCase() === 'remotedesk-windows-setup.exe') ||
-      trusted.find((a) => /\.exe$/i.test(a.name)) ||
+      trusted.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name)) ||
       null;
   }
 

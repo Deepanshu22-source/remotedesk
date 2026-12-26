@@ -1,6 +1,6 @@
 {
   "name": "remotedesk-app",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "Consent-based cross-platform remote desktop app built with Electron, WebRTC, and nut-js",
   "main": "src/main/main.js",
   "scripts": {
@@ -74,13 +74,32 @@
     "afterSign": "scripts/notarize.js",
     "win": {
       "target": [
-        "nsis"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "icon": "assets/icon.png"
     },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "artifactName": "RemoteDesk-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "RemoteDesk-Portable-${version}.${ext}"
     }
   }
 }

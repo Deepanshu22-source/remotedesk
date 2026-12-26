@@ -635,4 +635,31 @@ describe('RemoteDesk signaling server', () => {
       outsider.disconnect();
     }
   });
+
+  it('serves short download redirects, winPortableUrl, and SHA-256 verified /install.ps1', async () => {
+    const infoRes = await fetch(`${baseUrl}/api/info`);
+    assert.equal(infoRes.status, 200);
+    const info = await infoRes.json();
+    assert.match(info.downloads.winPortableUrl, /RemoteDesk-Windows-Portable\.exe$/);
+
+    for (const [route, pattern] of [
+      ['/win', /RemoteDesk-Windows-Setup\.exe|\/downloads\/win/],
+      ['/win-portable', /RemoteDesk-Windows-Portable\.exe/],
+      ['/mac', /RemoteDesk-Mac\.dmg|\/downloads\/mac/],
+      ['/android', /RemoteDesk-Android\.apk/],
+    ]) {
+      const res = await fetch(`${baseUrl}${route}`, { redirect: 'manual' });
+      assert.equal(res.status, 302, `Expected 302 for ${route}`);
+      assert.match(res.headers.get('location') || '', pattern, `Unexpected Location for ${route}`);
+    }
+
+    const psRes = await fetch(`${baseUrl}/install.ps1`);
+    assert.equal(psRes.status, 200);
+    assert.match(psRes.headers.get('content-type') || '', /text\/plain/i);
+    const psBody = await psRes.text();
+    assert.match(psBody, /Get-FileHash/);
+    assert.match(psBody, /SHA256SUMS\.txt/);
+    assert.match(psBody, /RemoteDesk-Windows-Setup\.exe/);
+    assert.match(psBody, /Unblock-File/);
+  });
 });

@@ -114,6 +114,13 @@
         >
           Download for macOS (.dmg)
         </a>
+        <a
+          id="btnDownloadPortable"
+          href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Portable.exe"
+          class="btn btn-tonal btn-block download-btn hidden"
+        >
+          Portable for Windows (.exe — No Install)
+        </a>
         <button id="btnInstallPwa" type="button" class="btn btn-tonal btn-block hidden">Install Instant Web App</button>
         <div class="download-alt-row">
           <a
@@ -143,6 +150,21 @@
           </a>
         </div>
       </div>
+      <div id="winQuickInstall" class="win-quick-install hidden">
+        <p>Fastest install on Windows (PowerShell — auto-verifies SHA-256):</p>
+        <div class="cmd-copy-row">
+          <code id="winPsCmd">irm https://remotedesk-signal-server.onrender.com/install.ps1 | iex</code>
+          <button id="btnCopyWinPs" type="button" class="chip-btn">Copy</button>
+        </div>
+      </div>
+      <details id="winSmartScreenTip" class="mac-open-tip hidden">
+        <summary>Windows says "Windows protected your PC" or browser blocks download?</summary>
+        <div class="mac-tip-body">
+          <p><strong>1. Browser block (Edge / Chrome):</strong> Click <strong>⋯ → Keep → Show more → Keep anyway</strong>.</p>
+          <p><strong>2. SmartScreen popup:</strong> Click <strong>More info → Run anyway</strong> (app is open-source from GitHub Releases).</p>
+          <p><strong>3. Skip browser prompts:</strong> Press <strong>Win + X → Terminal</strong> and paste the PowerShell command above.</p>
+        </div>
+      </details>
       <details id="macGatekeeperTip" class="mac-open-tip">
         <summary>Mac shows "damaged" or "unverified" on first open?</summary>
         <div class="mac-tip-body">

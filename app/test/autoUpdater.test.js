@@ -64,6 +64,12 @@ describe('autoUpdater', () => {
         digest: `sha256:${'b'.repeat(64)}`,
       },
       {
+        name: 'RemoteDesk-Windows-Portable.exe',
+        size: 105,
+        browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.8/RemoteDesk-Windows-Portable.exe',
+        digest: `sha256:${'d'.repeat(64)}`,
+      },
+      {
         name: 'RemoteDesk-Windows-Setup.exe',
         size: 110,
         browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.8/RemoteDesk-Windows-Setup.exe',
@@ -78,6 +84,8 @@ describe('autoUpdater', () => {
     const macDmg = selectReleaseAsset([assets[0]], 'darwin');
     assert.equal(macDmg.name, 'RemoteDesk-Mac.dmg');
     assert.equal(macDmg.sha256, 'a'.repeat(64));
+
+    assert.equal(selectReleaseAsset([assets[2]], 'win32'), null);
 
     const winExe = selectReleaseAsset(assets, 'win32');
     assert.equal(winExe.name, 'RemoteDesk-Windows-Setup.exe');

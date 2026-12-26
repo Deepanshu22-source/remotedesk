@@ -121,6 +121,12 @@ function createSignalingServer(options = {}) {
   const defaultWinDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_WIN_URL ||
     'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Setup.exe';
+  const defaultWinPortableDownloadUrl =
+    process.env.PUBLIC_DOWNLOAD_WIN_PORTABLE_URL ||
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Portable.exe';
+  const defaultChecksumsUrl =
+    process.env.PUBLIC_DOWNLOAD_CHECKSUMS_URL ||
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/SHA256SUMS.txt';
   const defaultApkDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_ANDROID_URL ||
     'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Android.apk';
@@ -140,6 +146,57 @@ function createSignalingServer(options = {}) {
     });
   }
 
+  app.get('/win', (_req, res) => {
+    res.redirect(302, hasLocalExe ? '/downloads/win' : defaultWinDownloadUrl);
+  });
+  app.get('/win-portable', (_req, res) => {
+    res.redirect(302, defaultWinPortableDownloadUrl);
+  });
+  app.get('/mac', (_req, res) => {
+    res.redirect(302, hasLocalDmg ? '/downloads/mac' : defaultMacDownloadUrl);
+  });
+  app.get('/android', (_req, res) => {
+    res.redirect(302, defaultApkDownloadUrl);
+  });
+
+  app.get('/install.ps1', (_req, res) => {
+    const safeExeUrl = defaultWinDownloadUrl.replace(/'/g, "''");
+    const safeSumsUrl = defaultChecksumsUrl.replace(/'/g, "''");
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
+      `$exeUrl = '${safeExeUrl}'`,
+      `$sumsUrl = '${safeSumsUrl}'`,
+      "$tmpDir = Join-Path $env:TEMP ('RemoteDesk-Install-' + [guid]::NewGuid().ToString('N'))",
+      'New-Item -ItemType Directory -Path $tmpDir | Out-Null',
+      "$exePath = Join-Path $tmpDir 'RemoteDesk-Windows-Setup.exe'",
+      "$sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'",
+      'try {',
+      "  Write-Host 'Downloading RemoteDesk for Windows...' -ForegroundColor Cyan",
+      '  Invoke-WebRequest -Uri $exeUrl -OutFile $exePath -UseBasicParsing',
+      '  Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing',
+      "  $match = Get-Content -Path $sumsPath | Where-Object { $_ -match '^([a-fA-F0-9]{64})\\s+\\*?RemoteDesk-Windows-Setup\\.exe$' } | Select-Object -First 1",
+      '  if (-not $match) {',
+      "    throw 'Could not find SHA-256 entry for RemoteDesk-Windows-Setup.exe in SHA256SUMS.txt.'",
+      '  }',
+      '  $expected = ($Matches[1]).ToLowerInvariant()',
+      '  $actual = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()',
+      '  if ($actual -ne $expected) {',
+      "    throw \"SHA-256 verification failed! Expected $expected, got $actual.\"",
+      '  }',
+      "  Write-Host 'SHA-256 verified. Installing and launching RemoteDesk...' -ForegroundColor Green",
+      '  Unblock-File -Path $exePath -ErrorAction SilentlyContinue',
+      '  Start-Process -FilePath $exePath -Wait',
+      '} finally {',
+      '  Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue',
+      '}',
+      '',
+    ].join('\r\n');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).send(script);
+  });
+
   app.get('/api/info', (_req, res) => {
     res.json({
       service: 'RemoteDesk Signaling Server',
@@ -150,6 +207,7 @@ function createSignalingServer(options = {}) {
       downloads: {
         macUrl: hasLocalDmg ? '/downloads/mac' : defaultMacDownloadUrl,
         winUrl: hasLocalExe ? '/downloads/win' : defaultWinDownloadUrl,
+        winPortableUrl: defaultWinPortableDownloadUrl,
         apkUrl: defaultApkDownloadUrl,
         releasesUrl: repoReleasesUrl,
       },

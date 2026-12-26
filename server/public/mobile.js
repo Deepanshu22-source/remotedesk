@@ -1839,6 +1839,36 @@
     if (macTip && (isWindowsVisitor || isAndroid || isIPad || isIPhone)) {
       macTip.classList.add('hidden');
     }
+    const winQuickInstall = $('winQuickInstall');
+    const winSmartScreenTip = $('winSmartScreenTip');
+    const winPsCmdEl = $('winPsCmd');
+    const copyWinPsBtn = $('btnCopyWinPs');
+    const btnPortableDl = $('btnDownloadPortable');
+    if (isWindowsVisitor) {
+      if (winPsCmdEl) {
+        winPsCmdEl.textContent = `irm ${window.location.origin}/install.ps1 | iex`;
+      }
+      winQuickInstall?.classList.remove('hidden');
+      winSmartScreenTip?.classList.remove('hidden');
+      btnPortableDl?.classList.remove('hidden');
+    }
+    if (copyWinPsBtn) {
+      copyWinPsBtn.addEventListener('click', async () => {
+        const cmd = winPsCmdEl?.textContent || `irm ${window.location.origin}/install.ps1 | iex`;
+        try {
+          await navigator.clipboard.writeText(cmd);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = cmd;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand?.('copy');
+          ta.remove();
+        }
+        copyWinPsBtn.textContent = 'Copied';
+        setTimeout(() => { copyWinPsBtn.textContent = 'Copy'; }, 1500);
+      });
+    }
     const copyMacFixBtn = $('btnCopyMacFix');
     if (copyMacFixBtn) {
       copyMacFixBtn.addEventListener('click', async () => {
@@ -1874,8 +1904,14 @@
           linkApkDl.textContent = 'macOS (.dmg)';
         }
       } else if (isWindowsVisitor) {
+        btnPrimaryDl.classList.remove('btn-tonal');
+        btnPrimaryDl.classList.add('btn-primary');
         btnPrimaryDl.href = downloads.winUrl;
-        btnPrimaryDl.textContent = 'Download for Windows (.exe)';
+        btnPrimaryDl.textContent = 'Download for Windows — 1-Click Installer (.exe)';
+        if (btnPortableDl) {
+          btnPortableDl.href = downloads.winPortableUrl || '/win-portable';
+          btnPortableDl.classList.remove('hidden');
+        }
         linkAltDl.href = downloads.macUrl;
         linkAltDl.textContent = 'macOS (.dmg)';
         if (linkApkDl && downloads.apkUrl) {
@@ -1901,6 +1937,7 @@
       applyDownloadLinks({
         macUrl: btnPrimaryDl.href,
         winUrl: linkAltDl.href,
+        winPortableUrl: btnPortableDl?.href || '/win-portable',
         apkUrl: linkApkDl?.href || '',
         releasesUrl: linkAllRel?.href || '',
       });
