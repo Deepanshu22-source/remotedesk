@@ -466,6 +466,10 @@
       }
 
       renderRemoteScreensSelect(st.remoteScreens, st.activeScreenId);
+      const qSel = $('selectStreamQuality');
+      if (qSel && qSel.value !== (st.qualityPreset || 'auto')) {
+        qSel.value = st.qualityPreset || 'auto';
+      }
     } else {
       $('remoteStage').classList.add('hidden');
       $('remoteStage').classList.remove('drawer-open');
@@ -582,13 +586,27 @@
     }
 
     setServerStatus(false, 'Connecting…');
+    const connectStartedAt = Date.now();
+    let wokeHealth = false;
+    const baseUrl = String(url || '').replace(/\/+$/, '');
+    const wakingTimer = setTimeout(() => {
+      if (socket && !socket.connected) {
+        setServerStatus(false, 'Waking server…');
+        if (!wokeHealth && /^https?:\/\//i.test(baseUrl)) {
+          wokeHealth = true;
+          fetch(`${baseUrl}/health`).catch(() => {});
+        }
+      }
+    }, 3500);
     socket = globalThis.io(url, {
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionDelay: 1500,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 4000,
     });
 
     socket.on('connect', () => {
+      clearTimeout(wakingTimer);
       setServerStatus(true, 'Online');
       refreshTurnRelayStatus(url);
       if (!appInfo?.isSmoke && !didAutoStartHosting && settings?.autoStartHosting === 'true' && !hostSession?.getState().isHosting) {
@@ -646,9 +664,10 @@
       if (el) el.textContent = 'Relay status: Offline';
     });
     socket.on('connect_error', () => {
-      setServerStatus(false, 'Unreachable');
+      const stillWaking = Date.now() - connectStartedAt < 45_000;
+      setServerStatus(false, stillWaking ? 'Waking server…' : 'Unreachable');
       const el = $('turnRelayStatusHint');
-      if (el) el.textContent = 'Relay status: Server unreachable';
+      if (el) el.textContent = stillWaking ? 'Relay status: Waking cloud server…' : 'Relay status: Server unreachable';
     });
 
     if (hostSession) hostSession.setSocket(socket);
@@ -1049,6 +1068,9 @@
           hiDpi: match[3] === '1',
         });
       }
+    });
+    $('selectStreamQuality')?.addEventListener('change', (e) => {
+      controllerSession.setQualityPreset(e.target.value);
     });
     $('btnToggleAudio').addEventListener('click', () => controllerSession.toggleAudioMute());
     $('btnStageFabSpeaker')?.addEventListener('click', () => controllerSession.toggleAudioMute());

@@ -103,6 +103,8 @@
       this.pc = null;
       this.pendingIceCandidates = [];
       this.dataChannel = null;
+      this.fastControlChannel = null;
+      this.qualityPreset = 'auto';
       this.fileTransfer = null;
       this.captureStream = null;
       this.systemAudioStream = null;
@@ -140,6 +142,8 @@
       this.fallbackInterval = null;
       this.fallbackVideo = null;
       this.fallbackCanvas = null;
+      this.fallbackEncoding = false;
+      this.fallbackMime = '';
       this.fallbackSeq = 0;
       this.fallbackAckedSeq = 0;
       this.fallbackLastAckAt = 0;
@@ -575,6 +579,7 @@
         };
 
         this.videoSender = this.pc.addTrack(videoTrack, this.captureStream);
+        this._applyVideoEncoding(this.qualityPreset);
         // Prefer H.264 / VP8 for iPadOS Safari & Android hardware decoding compatibility.
         try {
           const transceiver = this.pc.getTransceivers().find((t) => t.sender === this.videoSender);
@@ -654,6 +659,21 @@
           this._handleControlMessage(payload);
         };
 
+        this.fastControlChannel = this.pc.createDataChannel('input-fast', {
+          ordered: false,
+          maxRetransmits: 0,
+        });
+        this.fastControlChannel.onmessage = (event) => {
+          if (typeof event.data !== 'string') return;
+          let payload;
+          try {
+            payload = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+          this._handleControlMessage(payload);
+        };
+
         const offer = await this.pc.createOffer();
         await this.pc.setLocalDescription(offer);
         this.socket.emit('webrtc:offer', {
@@ -687,6 +707,70 @@
       );
     }
 
+    _getQualityConfig(preset = this.qualityPreset) {
+      const normalized = preset === 'fast' || preset === 'sharp' ? preset : 'auto';
+      if (normalized === 'fast') {
+        return {
+          preset: 'fast',
+          contentHint: 'motion',
+          degradationPreference: 'maintain-framerate',
+          maxBitrate: 1_500_000,
+          maxFramerate: 45,
+          scaleResolutionDownBy: 1.5,
+          fallbackMaxWidth: 960,
+          fallbackQuality: 0.5,
+          fallbackIntervalMs: 55,
+        };
+      }
+      if (normalized === 'sharp') {
+        return {
+          preset: 'sharp',
+          contentHint: 'detail',
+          degradationPreference: 'maintain-resolution',
+          maxBitrate: 6_000_000,
+          maxFramerate: 30,
+          scaleResolutionDownBy: 1,
+          fallbackMaxWidth: 1440,
+          fallbackQuality: 0.78,
+          fallbackIntervalMs: 85,
+        };
+      }
+      return {
+        preset: 'auto',
+        contentHint: 'motion',
+        degradationPreference: 'maintain-framerate',
+        maxBitrate: 3_500_000,
+        maxFramerate: 60,
+        scaleResolutionDownBy: 1,
+        fallbackMaxWidth: 1280,
+        fallbackQuality: 0.62,
+        fallbackIntervalMs: 65,
+      };
+    }
+
+    _applyVideoEncoding(preset = this.qualityPreset) {
+      const cfg = this._getQualityConfig(preset);
+      this.qualityPreset = cfg.preset;
+      const track = this.captureStream?.getVideoTracks?.()[0];
+      if (track) {
+        try { track.contentHint = cfg.contentHint; } catch { /* noop */ }
+      }
+      if (!this.videoSender || typeof this.videoSender.getParameters !== 'function') return;
+      try {
+        const params = this.videoSender.getParameters() || {};
+        params.degradationPreference = cfg.degradationPreference;
+        if (!Array.isArray(params.encodings) || params.encodings.length === 0) {
+          params.encodings = [{}];
+        }
+        params.encodings[0].maxBitrate = cfg.maxBitrate;
+        params.encodings[0].maxFramerate = cfg.maxFramerate;
+        params.encodings[0].scaleResolutionDownBy = cfg.scaleResolutionDownBy;
+        this.videoSender.setParameters(params).catch(() => {});
+      } catch {
+        // ignore unsupported sender parameters
+      }
+    }
+
     _startFallbackRelay() {
       if (this.fallbackInterval || !this.sessionId || !this.captureStream) return;
 
@@ -700,9 +784,25 @@
       if (!this.fallbackCanvas) {
         this.fallbackCanvas = document.createElement('canvas');
       }
+      if (!this.fallbackMime) {
+        try {
+          const probe = document.createElement('canvas');
+          probe.width = 2;
+          probe.height = 2;
+          this.fallbackMime = probe.toDataURL('image/webp').startsWith('data:image/webp')
+            ? 'image/webp'
+            : 'image/jpeg';
+        } catch {
+          this.fallbackMime = 'image/jpeg';
+        }
+      }
+      this.fallbackEncoding = false;
       this.fallbackSeq = 0;
       this.fallbackAckedSeq = 0;
       this.fallbackLastAckAt = Date.now();
+
+      const cfg = this._getQualityConfig(this.qualityPreset);
+      const mime = this.fallbackMime || 'image/jpeg';
 
       this.fallbackInterval = setInterval(() => {
         if (!this.sessionId || !this.socket?.connected) {
@@ -713,6 +813,7 @@
           this._stopFallbackRelay();
           return;
         }
+        if (this.fallbackEncoding) return;
         if (this.fallbackSeq - this.fallbackAckedSeq > 2 && Date.now() - this.fallbackLastAckAt < 1500) {
           return;
         }
@@ -720,8 +821,8 @@
         const ctx = this.fallbackCanvas.getContext('2d');
         if (!ctx) return;
 
-        let width = 1280;
-        let height = 720;
+        let width = cfg.fallbackMaxWidth;
+        let height = Math.round((width * 9) / 16);
         if (this.paused) {
           if (!this.pauseCanvas) this.pauseCanvas = createPauseStreamTrack();
           this.fallbackCanvas.width = width;
@@ -731,7 +832,7 @@
           const vw = this.fallbackVideo?.videoWidth || 0;
           const vh = this.fallbackVideo?.videoHeight || 0;
           if (!vw || !vh) return;
-          const scale = Math.min(1, 1280 / vw);
+          const scale = Math.min(1, cfg.fallbackMaxWidth / vw);
           width = Math.max(2, Math.round(vw * scale));
           height = Math.max(2, Math.round(vh * scale));
           this.fallbackCanvas.width = width;
@@ -739,21 +840,52 @@
           ctx.drawImage(this.fallbackVideo, 0, 0, width, height);
         }
 
+        const activeSessionId = this.sessionId;
+        if (typeof this.fallbackCanvas.toBlob === 'function') {
+          this.fallbackEncoding = true;
+          this.fallbackCanvas.toBlob(
+            async (blob) => {
+              try {
+                if (!blob || !this.sessionId || this.sessionId !== activeSessionId || !this.socket?.connected) {
+                  return;
+                }
+                const frame = await blob.arrayBuffer();
+                this.fallbackSeq += 1;
+                this.socket.emit('webrtc:fallback-frame', {
+                  sessionId: activeSessionId,
+                  seq: this.fallbackSeq,
+                  width,
+                  height,
+                  mime,
+                  frame,
+                });
+              } catch {
+                // ignore transient encode errors
+              } finally {
+                this.fallbackEncoding = false;
+              }
+            },
+            mime,
+            cfg.fallbackQuality
+          );
+          return;
+        }
+
         let dataUrl = '';
         try {
-          dataUrl = this.fallbackCanvas.toDataURL('image/jpeg', 0.6);
+          dataUrl = this.fallbackCanvas.toDataURL('image/jpeg', cfg.fallbackQuality);
         } catch {
           return;
         }
         this.fallbackSeq += 1;
         this.socket.emit('webrtc:fallback-frame', {
-          sessionId: this.sessionId,
+          sessionId: activeSessionId,
           seq: this.fallbackSeq,
           width,
           height,
           dataUrl,
         });
-      }, 95);
+      }, cfg.fallbackIntervalMs);
     }
 
     _stopFallbackRelay() {
@@ -770,6 +902,7 @@
         this.fallbackVideo = null;
       }
       this.fallbackCanvas = null;
+      this.fallbackEncoding = false;
     }
 
     _handleControlMessage(payload) {
@@ -780,6 +913,17 @@
         this.peerListening = Boolean(payload.listening);
         this.peerMicEnabled = Boolean(payload.micEnabled);
         this.onEvent('session-updated', this.getState());
+        return;
+      }
+
+      if (payload.type === 'set-quality') {
+        this._applyVideoEncoding(payload.preset);
+        if (this.fallbackInterval) {
+          clearInterval(this.fallbackInterval);
+          this.fallbackInterval = null;
+          this.fallbackEncoding = false;
+          this._startFallbackRelay();
+        }
         return;
       }
 
@@ -893,6 +1037,7 @@
           for (const t of this.captureStream.getVideoTracks()) t.stop();
         }
         this.captureStream = nextStream;
+        this._applyVideoEncoding(this.qualityPreset);
         if (this.fallbackVideo) {
           this.fallbackVideo.srcObject = nextStream;
           this.fallbackVideo.play().catch(() => {});
@@ -1392,10 +1537,16 @@
         this.fileTransfer.close();
         this.fileTransfer = null;
       }
+      if (this.fastControlChannel) {
+        try { this.fastControlChannel.close(); } catch { /* noop */ }
+        this.fastControlChannel = null;
+      }
       if (this.dataChannel) {
         try { this.dataChannel.close(); } catch { /* noop */ }
         this.dataChannel = null;
       }
+      this.qualityPreset = 'auto';
+      this.fallbackEncoding = false;
       if (this.pc) {
         try { this.pc.close(); } catch { /* noop */ }
         this.pc = null;

@@ -88,7 +88,10 @@
   let fallbackWidth = 1280;
   let fallbackHeight = 720;
   let fallbackFrameCount = 0;
+  let fallbackObjectUrl = '';
   let dataChannel = null;
+  let fastControlChannel = null;
+  let qualityPreset = 'auto';
   let fileChannel = null;
   let sessionId = null;
   let hostName = 'Host';
@@ -160,6 +163,18 @@
 
   function sendControl(payload) {
     if (!canSendInput()) return;
+    if (
+      (payload.type === 'mousemove' || payload.type === 'wheel') &&
+      fastControlChannel &&
+      fastControlChannel.readyState === 'open'
+    ) {
+      try {
+        fastControlChannel.send(JSON.stringify(payload));
+        return;
+      } catch {
+        // fall through to reliable channel
+      }
+    }
     if (dataChannel && dataChannel.readyState === 'open') {
       try {
         dataChannel.send(JSON.stringify(payload));
@@ -883,6 +898,13 @@
       if (event.track.kind === 'audio') {
         remoteHasAudio = true;
         updateStageUI();
+      } else if (event.track.kind === 'video' && event.receiver) {
+        try {
+          if ('playoutDelayHint' in event.receiver) event.receiver.playoutDelayHint = 0;
+          if ('jitterBufferTarget' in event.receiver) event.receiver.jitterBufferTarget = 0;
+        } catch {
+          // ignore unsupported receiver hints
+        }
       }
       videoEl.defaultMuted = true;
       videoEl.muted = audioMuted;
@@ -905,6 +927,10 @@
     };
 
     pc.ondatachannel = (event) => {
+      if (event.channel.label === 'input-fast') {
+        fastControlChannel = event.channel;
+        return;
+      }
       if (event.channel.label === 'control') {
         dataChannel = event.channel;
         dataChannel.onopen = () => {
@@ -1020,9 +1046,20 @@
       try { fileChannel.close(); } catch { /* noop */ }
       fileChannel = null;
     }
+    if (fastControlChannel) {
+      try { fastControlChannel.close(); } catch { /* noop */ }
+      fastControlChannel = null;
+    }
     if (dataChannel) {
       try { dataChannel.close(); } catch { /* noop */ }
       dataChannel = null;
+    }
+    qualityPreset = 'auto';
+    const qSel = $('stageQualitySelect');
+    if (qSel) qSel.value = 'auto';
+    if (fallbackObjectUrl) {
+      try { URL.revokeObjectURL(fallbackObjectUrl); } catch { /* noop */ }
+      fallbackObjectUrl = '';
     }
     if (pc) {
       try { pc.close(); } catch { /* noop */ }
@@ -1053,13 +1090,27 @@
   }
 
   function connectSocket() {
+    const connectStartedAt = Date.now();
+    let wokeHealth = false;
+    const wakingTimer = setTimeout(() => {
+      if (socket && !socket.connected) {
+        $('serverPill').className = 'pill offline';
+        $('serverPillText').textContent = 'Waking server…';
+        if (!wokeHealth) {
+          wokeHealth = true;
+          fetch('/health').catch(() => {});
+        }
+      }
+    }, 3500);
     socket = window.io({
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionDelay: 1500,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 4000,
     });
 
     socket.on('connect', () => {
+      clearTimeout(wakingTimer);
       $('serverPill').className = 'pill online';
       $('serverPillText').textContent = 'Online';
     });
@@ -1070,8 +1121,9 @@
     });
 
     socket.on('connect_error', () => {
+      const stillWaking = Date.now() - connectStartedAt < 45_000;
       $('serverPill').className = 'pill offline';
-      $('serverPillText').textContent = 'Unreachable';
+      $('serverPillText').textContent = stillWaking ? 'Waking server…' : 'Unreachable';
     });
 
     socket.on('controller:awaiting-approval', () => {
@@ -1155,7 +1207,10 @@
     });
 
     socket.on('webrtc:fallback-frame', (data) => {
-      if (!sessionId || data?.sessionId !== sessionId || typeof data.dataUrl !== 'string') return;
+      if (!sessionId || data?.sessionId !== sessionId) return;
+      const hasBinary = data.frame instanceof ArrayBuffer || ArrayBuffer.isView(data.frame);
+      const hasDataUrl = typeof data.dataUrl === 'string';
+      if (!hasBinary && !hasDataUrl) return;
       if (socket?.connected) {
         socket.emit('webrtc:fallback-ack', { sessionId, seq: data.seq });
       }
@@ -1176,7 +1231,23 @@
       fallbackFrameCount += 1;
       const fbImg = $('fallbackCanvasImg');
       if (fbImg) {
-        fbImg.src = data.dataUrl;
+        if (hasBinary) {
+          const mime = data.mime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+          const blob = new Blob([data.frame], { type: mime });
+          const nextUrl = URL.createObjectURL(blob);
+          const prevUrl = fallbackObjectUrl;
+          fallbackObjectUrl = nextUrl;
+          fbImg.src = nextUrl;
+          if (prevUrl) {
+            try { URL.revokeObjectURL(prevUrl); } catch { /* noop */ }
+          }
+        } else {
+          if (fallbackObjectUrl) {
+            try { URL.revokeObjectURL(fallbackObjectUrl); } catch { /* noop */ }
+            fallbackObjectUrl = '';
+          }
+          fbImg.src = data.dataUrl;
+        }
         fbImg.classList.remove('hidden');
       }
       vid.classList.add('hidden');
@@ -1680,6 +1751,11 @@
     });
 
     $('btnDisconnect').addEventListener('click', () => disconnect('Disconnected from phone'));
+    $('stageQualitySelect')?.addEventListener('change', (e) => {
+      const val = e.target.value;
+      qualityPreset = val === 'fast' || val === 'sharp' ? val : 'auto';
+      sendSessionSignal({ type: 'set-quality', preset: qualityPreset });
+    });
 
     $('tapToPlayBtn').addEventListener('click', () => {
       $('remoteVideo').play().then(() => {

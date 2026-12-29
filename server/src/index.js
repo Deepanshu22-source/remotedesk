@@ -466,13 +466,31 @@ function createSignalingServer(options = {}) {
 
     socket.on('webrtc:fallback-frame', (payload) => {
       const target = rooms.getRelayTarget(socket.id, payload?.sessionId);
-      if (!target || target.senderRole !== 'host' || typeof payload?.dataUrl !== 'string') return;
-      if (payload.dataUrl.length > 2_500_000) return;
+      if (!target || target.senderRole !== 'host') return;
+      const width = Number(payload?.width) || 1280;
+      const height = Number(payload?.height) || 720;
+      const seq = Number(payload?.seq) || 0;
+      const hasBinary = Buffer.isBuffer(payload?.frame) || payload?.frame instanceof Uint8Array;
+      if (hasBinary) {
+        const byteLen = payload.frame.byteLength || payload.frame.length || 0;
+        if (byteLen <= 0 || byteLen > 1_500_000) return;
+        const mime = payload.mime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+        io.to(target.targetSocketId).volatile.emit('webrtc:fallback-frame', {
+          sessionId: target.session.sessionId,
+          seq,
+          width,
+          height,
+          mime,
+          frame: payload.frame,
+        });
+        return;
+      }
+      if (typeof payload?.dataUrl !== 'string' || payload.dataUrl.length > 2_500_000) return;
       io.to(target.targetSocketId).volatile.emit('webrtc:fallback-frame', {
         sessionId: target.session.sessionId,
-        seq: Number(payload.seq) || 0,
-        width: Number(payload.width) || 1280,
-        height: Number(payload.height) || 720,
+        seq,
+        width,
+        height,
         dataUrl: payload.dataUrl,
       });
     });

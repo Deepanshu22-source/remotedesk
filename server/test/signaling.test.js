@@ -529,6 +529,38 @@ describe('RemoteDesk signaling server', () => {
       assert.equal(frame.seq, 1);
       assert.equal(frame.width, 1280);
 
+      // Oversized binary frames (> 1.5 MB) must be dropped; valid WebP binary frames must relay.
+      let oversizedBinaryDelivered = false;
+      const oversizedListener = (d) => {
+        if (d?.seq === 2) oversizedBinaryDelivered = true;
+      };
+      controller.on('webrtc:fallback-frame', oversizedListener);
+      host.emit('webrtc:fallback-frame', {
+        sessionId,
+        seq: 2,
+        width: 1280,
+        height: 720,
+        mime: 'image/webp',
+        frame: Buffer.alloc(1_600_000, 1),
+      });
+
+      const binFrameP = waitForEvent(controller, 'webrtc:fallback-frame');
+      const webpSample = Buffer.from('RIFFtestWEBP');
+      host.emit('webrtc:fallback-frame', {
+        sessionId,
+        seq: 3,
+        width: 960,
+        height: 540,
+        mime: 'image/webp',
+        frame: webpSample,
+      });
+      const binFrame = await binFrameP;
+      controller.off('webrtc:fallback-frame', oversizedListener);
+      assert.equal(binFrame.seq, 3);
+      assert.equal(binFrame.mime, 'image/webp');
+      assert.equal(Buffer.from(binFrame.frame).equals(webpSample), true);
+      assert.equal(oversizedBinaryDelivered, false);
+
       const ackP = waitForEvent(host, 'webrtc:fallback-ack');
       controller.emit('webrtc:fallback-ack', { sessionId, seq: 1 });
       const ack = await ackP;

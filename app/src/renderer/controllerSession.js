@@ -54,7 +54,10 @@
       this.fallbackWidth = 1280;
       this.fallbackHeight = 720;
       this.fallbackFrameCount = 0;
+      this.fallbackObjectUrl = '';
       this.dataChannel = null;
+      this.fastControlChannel = null;
+      this.qualityPreset = 'auto';
       this.fileTransfer = null;
       this.statsTimer = null;
       this.clipboardTimer = null;
@@ -175,7 +178,10 @@
       });
 
       this.socket.on('webrtc:fallback-frame', (data) => {
-        if (!this.sessionId || data?.sessionId !== this.sessionId || typeof data.dataUrl !== 'string') return;
+        if (!this.sessionId || data?.sessionId !== this.sessionId) return;
+        const hasBinary = data.frame instanceof ArrayBuffer || ArrayBuffer.isView(data.frame);
+        const hasDataUrl = typeof data.dataUrl === 'string';
+        if (!hasBinary && !hasDataUrl) return;
         if (this.socket?.connected) {
           this.socket.emit('webrtc:fallback-ack', { sessionId: this.sessionId, seq: data.seq });
         }
@@ -197,7 +203,23 @@
         this.fallbackHeight = Number(data.height) || 720;
         this.fallbackFrameCount += 1;
         if (this.fallbackImgEl) {
-          this.fallbackImgEl.src = data.dataUrl;
+          if (hasBinary) {
+            const mime = data.mime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+            const blob = new Blob([data.frame], { type: mime });
+            const nextUrl = URL.createObjectURL(blob);
+            const prevUrl = this.fallbackObjectUrl;
+            this.fallbackObjectUrl = nextUrl;
+            this.fallbackImgEl.src = nextUrl;
+            if (prevUrl) {
+              try { URL.revokeObjectURL(prevUrl); } catch { /* noop */ }
+            }
+          } else {
+            if (this.fallbackObjectUrl) {
+              try { URL.revokeObjectURL(this.fallbackObjectUrl); } catch { /* noop */ }
+              this.fallbackObjectUrl = '';
+            }
+            this.fallbackImgEl.src = data.dataUrl;
+          }
           this.fallbackImgEl.classList.remove('hidden');
           this.videoEl.classList.add('hidden');
         }
@@ -253,6 +275,7 @@
         hostSpeakerMuted: this.hostSpeakerMuted,
         audioMuted: this.audioMuted,
         micEnabled: this.micEnabled,
+        qualityPreset: this.qualityPreset,
         autoSyncClipboard: this.autoSyncClipboard,
       };
     }
@@ -425,6 +448,13 @@
       }
     }
 
+    setQualityPreset(preset) {
+      this.qualityPreset = preset === 'fast' || preset === 'sharp' ? preset : 'auto';
+      this._sendSessionSignal({ type: 'set-quality', preset: this.qualityPreset });
+      this.onEvent('session-updated', this.getState());
+      return this.qualityPreset;
+    }
+
     requestSwitchScreen(screenId) {
       if (!this.canSendInput()) return;
       this._sendControl({ type: 'switch-screen', screenId });
@@ -575,6 +605,13 @@
         if (event.track.kind === 'audio') {
           this.remoteHasAudio = true;
           this.onEvent('session-updated', this.getState());
+        } else if (event.track.kind === 'video' && event.receiver) {
+          try {
+            if ('playoutDelayHint' in event.receiver) event.receiver.playoutDelayHint = 0;
+            if ('jitterBufferTarget' in event.receiver) event.receiver.jitterBufferTarget = 0;
+          } catch {
+            // ignore unsupported receiver hints
+          }
         }
         if (this.videoEl.srcObject !== this.remoteMediaStream) {
           this.videoEl.srcObject = this.remoteMediaStream;
@@ -591,6 +628,10 @@
       };
 
       this.pc.ondatachannel = (event) => {
+        if (event.channel.label === 'input-fast') {
+          this.fastControlChannel = event.channel;
+          return;
+        }
         if (event.channel.label === 'control') {
           this.dataChannel = event.channel;
           this.dataChannel.onopen = () => {
@@ -733,6 +774,18 @@
 
     _sendControl(payload) {
       if (!this.canSendInput()) return;
+      if (
+        (payload.type === 'mousemove' || payload.type === 'wheel') &&
+        this.fastControlChannel &&
+        this.fastControlChannel.readyState === 'open'
+      ) {
+        try {
+          this.fastControlChannel.send(JSON.stringify(payload));
+          return;
+        } catch {
+          // fall through to reliable channel
+        }
+      }
       if (this.dataChannel && this.dataChannel.readyState === 'open') {
         try {
           this.dataChannel.send(JSON.stringify(payload));
@@ -905,6 +958,10 @@
       this.remoteMediaStream = null;
       this.videoEl.muted = true;
       this.videoEl.classList.remove('hidden');
+      if (this.fallbackObjectUrl) {
+        try { URL.revokeObjectURL(this.fallbackObjectUrl); } catch { /* noop */ }
+        this.fallbackObjectUrl = '';
+      }
       if (this.fallbackImgEl) {
         this.fallbackImgEl.removeAttribute('src');
         this.fallbackImgEl.classList.add('hidden');
@@ -914,10 +971,15 @@
         this.fileTransfer.close();
         this.fileTransfer = null;
       }
+      if (this.fastControlChannel) {
+        try { this.fastControlChannel.close(); } catch { /* noop */ }
+        this.fastControlChannel = null;
+      }
       if (this.dataChannel) {
         try { this.dataChannel.close(); } catch { /* noop */ }
         this.dataChannel = null;
       }
+      this.qualityPreset = 'auto';
       if (this.pc) {
         try { this.pc.close(); } catch { /* noop */ }
         this.pc = null;

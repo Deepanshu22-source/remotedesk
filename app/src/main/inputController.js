@@ -167,6 +167,7 @@ class InputController {
         const btn = this.nut.Button[btnName];
         if (btn === undefined) return { ok: false, reason: 'Button enum missing' };
 
+        this.pendingMove = null;
         if (Number.isFinite(Number(payload.x)) && Number.isFinite(Number(payload.y))) {
           const point = this._toPlatformPoint(Number(payload.x), Number(payload.y));
           await this.nut.mouse.setPosition(point);

@@ -436,6 +436,11 @@
         <button id="btnFullscreen" type="button" class="btn btn-tonal btn-sm btn-block">Full-screen</button>
         <select id="selectRemoteScreen" class="compact-select full hidden" title="Switch remote display"></select>
         <select id="selectRemoteResolution" class="compact-select full hidden" title="Resize remote display resolution"></select>
+        <select id="selectStreamQuality" class="compact-select full" title="Stream quality and latency">
+          <option value="auto">Quality: Auto (Smooth)</option>
+          <option value="fast">Quality: Low Latency (Fast)</option>
+          <option value="sharp">Quality: Sharp (Crisp Text)</option>
+        </select>
         <button id="btnToggleAudio" type="button" class="btn btn-tonal btn-sm btn-block">Speaker Muted</button>
         <button id="btnToggleControllerMic" type="button" class="btn btn-tonal btn-sm btn-block">Mic Off</button>
         <div id="stageAudioStatusHint" class="audio-status-hint hidden"></div>
