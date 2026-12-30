@@ -225,6 +225,9 @@ class RoomManager {
         paused: false,
         hostPlatform: host.platform,
         autoApproved: true,
+        hostRejoinToken: crypto.randomBytes(24).toString('hex'),
+        controllerRejoinToken: crypto.randomBytes(24).toString('hex'),
+        disconnectedRoles: new Set(),
       };
 
       host.activeSessionId = sessionId;
@@ -303,6 +306,9 @@ class RoomManager {
       paused: false,
       hostPlatform: host.platform,
       autoApproved: false,
+      hostRejoinToken: crypto.randomBytes(24).toString('hex'),
+      controllerRejoinToken: crypto.randomBytes(24).toString('hex'),
+      disconnectedRoles: new Set(),
     };
 
     host.activeSessionId = sessionId;
@@ -410,6 +416,104 @@ class RoomManager {
     }
 
     return events;
+  }
+
+  markSocketDisconnected(socketId) {
+    const sessionId = this.socketToSession.get(socketId);
+    if (!sessionId) {
+      return { gracePending: false, ...this.unregisterSocket(socketId) };
+    }
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return { gracePending: false, ...this.unregisterSocket(socketId) };
+    }
+
+    const cancelledRequests = [];
+    for (const [reqId, req] of this.pendingRequests.entries()) {
+      if (req.hostSocketId === socketId || req.controllerSocketId === socketId) {
+        this.pendingRequests.delete(reqId);
+        const host = this.hosts.get(req.deviceId);
+        if (host) host.pendingRequestIds.delete(reqId);
+        cancelledRequests.push(req);
+      }
+    }
+
+    const role = session.hostSocketId === socketId ? 'host' : 'controller';
+    const peerSocketId = role === 'host' ? session.controllerSocketId : session.hostSocketId;
+    session.disconnectedRoles.add(role);
+
+    return {
+      gracePending: true,
+      sessionId,
+      role,
+      oldSocketId: socketId,
+      peerSocketId,
+      cancelledRequests,
+    };
+  }
+
+  rejoinSession(newSocketId, payload = {}) {
+    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : '';
+    const role = payload?.role === 'host' || payload?.role === 'controller' ? payload.role : '';
+    const rejoinToken = typeof payload?.rejoinToken === 'string' ? payload.rejoinToken : '';
+    if (!sessionId || !role || !rejoinToken) {
+      return { ok: false, error: 'Missing rejoin credentials' };
+    }
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return { ok: false, error: 'Session no longer active' };
+    }
+    const expectedToken = role === 'host' ? session.hostRejoinToken : session.controllerRejoinToken;
+    if (!expectedToken || !verifySecretConstantTime(expectedToken, rejoinToken)) {
+      return { ok: false, error: 'Invalid rejoin token' };
+    }
+
+    const oldSocketId = role === 'host' ? session.hostSocketId : session.controllerSocketId;
+    if (oldSocketId && oldSocketId !== newSocketId) {
+      this.socketToSession.delete(oldSocketId);
+    }
+
+    if (role === 'host') {
+      session.hostSocketId = newSocketId;
+      const host = this.hosts.get(session.deviceId);
+      if (host) {
+        if (oldSocketId && oldSocketId !== newSocketId) {
+          this.socketToHost.delete(oldSocketId);
+        }
+        host.hostSocketId = newSocketId;
+        this.socketToHost.set(newSocketId, session.deviceId);
+      }
+    } else {
+      session.controllerSocketId = newSocketId;
+    }
+
+    this.socketToSession.set(newSocketId, sessionId);
+    session.disconnectedRoles.delete(role);
+
+    return {
+      ok: true,
+      sessionId,
+      role,
+      allowControl: session.allowControl,
+      paused: session.paused,
+    };
+  }
+
+  expireDisconnectedSocket(sessionId, role, oldSocketId) {
+    const session = this.sessions.get(sessionId);
+    if (!session || !session.disconnectedRoles.has(role)) return null;
+    const currentSocketId = role === 'host' ? session.hostSocketId : session.controllerSocketId;
+    if (currentSocketId !== oldSocketId) return null;
+
+    const ended = this._destroySession(sessionId, oldSocketId);
+    if (role === 'host') {
+      const host = this.hosts.get(session.deviceId);
+      if (host && host.hostSocketId === oldSocketId) {
+        this.socketToHost.delete(oldSocketId);
+        this.hosts.delete(session.deviceId);
+      }
+    }
+    return ended;
   }
 
   cancelPendingByController(controllerSocketId) {

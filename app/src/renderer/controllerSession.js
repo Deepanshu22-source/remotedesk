@@ -38,6 +38,7 @@
       this.onEvent = onEvent;
 
       this.sessionId = null;
+      this.rejoinToken = '';
       this.peerName = '';
       this.hostPlatform = 'unknown';
       this.swapCtrlMeta = false;
@@ -100,6 +101,21 @@
     _bindSocketEvents() {
       if (!this.socket) return;
 
+      this.socket.on('connect', () => {
+        if (this.sessionId && this.rejoinToken) {
+          this.socket.emit(
+            'session:rejoin',
+            { sessionId: this.sessionId, role: 'controller', rejoinToken: this.rejoinToken },
+            (ack) => {
+              if (!ack?.ok && !this._isWebRtcConnected() && this.sessionId) {
+                this._cleanup();
+                this.onEvent('session-ended', { reason: 'Session expired while offline' });
+              }
+            }
+          );
+        }
+      });
+
       this.socket.on('controller:awaiting-approval', () => {
         this.awaitingApproval = true;
         this.onEvent('awaiting-approval');
@@ -114,6 +130,7 @@
         if (data?.role !== 'controller') return;
         this.awaitingApproval = false;
         this.sessionId = data.sessionId;
+        this.rejoinToken = String(data.rejoinToken || '');
         this.peerName = data.peerName || 'Host';
         this.hostPlatform = data.hostPlatform || 'unknown';
         const localPlat = this.getLocalPlatform();
@@ -916,6 +933,7 @@
       this.releaseAllKeys();
       this._stopStatsPolling();
       this.sessionId = null;
+      this.rejoinToken = '';
       this.peerName = '';
       this.hostPlatform = 'unknown';
       this.swapCtrlMeta = false;

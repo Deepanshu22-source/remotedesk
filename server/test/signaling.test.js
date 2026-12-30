@@ -694,4 +694,87 @@ describe('RemoteDesk signaling server', () => {
     assert.match(psBody, /RemoteDesk-Windows-Setup\.exe/);
     assert.match(psBody, /Unblock-File/);
   });
+
+  it('keeps active sessions alive across brief disconnects via session:rejoin and expires after grace window', async () => {
+    const graceSrv = createSignalingServer({
+      corsOrigin: '*',
+      sessionGraceMs: 250,
+    });
+    await new Promise((resolve) => graceSrv.httpServer.listen(0, '127.0.0.1', resolve));
+    const graceUrl = `http://127.0.0.1:${graceSrv.httpServer.address().port}`;
+    const host = await connectClient(graceUrl);
+    const ctrl1 = await connectClient(graceUrl);
+    let ctrl2 = null;
+    try {
+      const reg = await emitAck(host, 'host:register', {
+        pin: '778899',
+        hostName: 'Grace Test Host',
+      });
+      const incomingP = waitForEvent(host, 'host:incoming-request');
+      await emitAck(ctrl1, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        pin: '778899',
+        controllerName: 'Phone',
+      });
+      const incoming = await incomingP;
+      const hostApprovedP = waitForEvent(host, 'session:approved');
+      const ctrlApprovedP = waitForEvent(ctrl1, 'session:approved');
+      await emitAck(host, 'host:respond-request', {
+        requestId: incoming.requestId,
+        accepted: true,
+        allowControl: true,
+      });
+      const hostApproved = await hostApprovedP;
+      const ctrlApproved = await ctrlApprovedP;
+      assert.ok(hostApproved.rejoinToken);
+      assert.ok(ctrlApproved.rejoinToken);
+
+      let hostEndedEarly = false;
+      const earlyListener = () => { hostEndedEarly = true; };
+      host.on('session:ended', earlyListener);
+
+      // Disconnect controller briefly — session must stay alive during grace window.
+      ctrl1.disconnect();
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(hostEndedEarly, false);
+
+      // Wrong rejoin token must be rejected.
+      ctrl2 = await connectClient(graceUrl);
+      const badRejoin = await emitAck(ctrl2, 'session:rejoin', {
+        sessionId: ctrlApproved.sessionId,
+        role: 'controller',
+        rejoinToken: 'wrong-token',
+      });
+      assert.equal(badRejoin.ok, false);
+
+      // Valid rejoin token restores the live session and resumes relay traffic.
+      const goodRejoin = await emitAck(ctrl2, 'session:rejoin', {
+        sessionId: ctrlApproved.sessionId,
+        role: 'controller',
+        rejoinToken: ctrlApproved.rejoinToken,
+      });
+      assert.equal(goodRejoin.ok, true);
+
+      const ctrlP = waitForEvent(host, 'webrtc:fallback-control');
+      ctrl2.emit('webrtc:fallback-control', {
+        sessionId: ctrlApproved.sessionId,
+        payload: { type: 'click', button: 0, x: 0.2, y: 0.3 },
+      });
+      const received = await ctrlP;
+      assert.equal(received.payload.type, 'click');
+
+      // Disconnecting without rejoining expires cleanly after sessionGraceMs.
+      host.off('session:ended', earlyListener);
+      const endedP = waitForEvent(host, 'session:ended', 1000);
+      ctrl2.disconnect();
+      const ended = await endedP;
+      assert.equal(ended.sessionId, ctrlApproved.sessionId);
+    } finally {
+      host.disconnect();
+      ctrl1.disconnect();
+      ctrl2?.disconnect();
+      graceSrv.io.close();
+      await new Promise((resolve) => graceSrv.httpServer.close(resolve));
+    }
+  });
 });

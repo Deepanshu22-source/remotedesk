@@ -90,6 +90,18 @@ function createSignalingServer(options = {}) {
   const rooms = new RoomManager(options.rateLimiter);
   const ipSocketCounts = new Map();
   const maxSocketsPerIp = Number(options.maxSocketsPerIp || process.env.MAX_SOCKETS_PER_IP) || 30;
+  const sessionGraceMs = Number(options.sessionGraceMs ?? process.env.SESSION_GRACE_MS) || 25_000;
+  const graceTimers = new Map();
+  const clearSessionGraceTimers = (sessionId) => {
+    for (const role of ['host', 'controller']) {
+      const key = `${sessionId}:${role}`;
+      const timer = graceTimers.get(key);
+      if (timer) {
+        clearTimeout(timer);
+        graceTimers.delete(key);
+      }
+    }
+  };
   const pruneTimer = setInterval(() => {
     const { expiredRequests } = rooms.pruneStale();
     for (const req of expiredRequests) {
@@ -101,7 +113,13 @@ function createSignalingServer(options = {}) {
     }
   }, 30_000);
   pruneTimer.unref?.();
-  httpServer.on('close', () => clearInterval(pruneTimer));
+  httpServer.on('close', () => {
+    clearInterval(pruneTimer);
+    for (const timer of graceTimers.values()) {
+      clearTimeout(timer);
+    }
+    graceTimers.clear();
+  });
 
   app.get('/health', (_req, res) => {
     res.json({
@@ -288,6 +306,7 @@ function createSignalingServer(options = {}) {
       const ack = typeof payloadOrAck === 'function' ? payloadOrAck : maybeAck;
       const events = rooms.unregisterSocket(socket.id);
       if (events.endedSession) {
+        clearSessionGraceTimers(events.endedSession.session.sessionId);
         io.to(events.endedSession.peerSocketId).emit('session:ended', {
           sessionId: events.endedSession.session.sessionId,
           reason: 'Host stopped hosting',
@@ -327,6 +346,7 @@ function createSignalingServer(options = {}) {
           peerName: controllerName,
           hostPlatform: session.hostPlatform,
           autoApproved: true,
+          rejoinToken: session.hostRejoinToken,
           iceServers,
         });
         io.to(session.controllerSocketId).emit('session:approved', {
@@ -336,6 +356,7 @@ function createSignalingServer(options = {}) {
           peerName: host.hostName || 'Host',
           hostPlatform: session.hostPlatform,
           autoApproved: true,
+          rejoinToken: session.controllerRejoinToken,
           iceServers,
         });
 
@@ -413,6 +434,7 @@ function createSignalingServer(options = {}) {
         peerName: request.controllerName,
         hostPlatform: session.hostPlatform,
         autoApproved: false,
+        rejoinToken: session.hostRejoinToken,
         iceServers,
       });
       io.to(session.controllerSocketId).emit('session:approved', {
@@ -422,6 +444,7 @@ function createSignalingServer(options = {}) {
         peerName: rooms.hosts.get(session.deviceId)?.hostName || 'Host',
         hostPlatform: session.hostPlatform,
         autoApproved: false,
+        rejoinToken: session.controllerRejoinToken,
         iceServers,
       });
 
@@ -544,9 +567,23 @@ function createSignalingServer(options = {}) {
       });
     });
 
+    socket.on('session:rejoin', (payload, ack) => {
+      const res = rooms.rejoinSession(socket.id, payload);
+      if (res.ok) {
+        const key = `${res.sessionId}:${res.role}`;
+        const timer = graceTimers.get(key);
+        if (timer) {
+          clearTimeout(timer);
+          graceTimers.delete(key);
+        }
+      }
+      if (typeof ack === 'function') ack(res);
+    });
+
     socket.on('session:end', (payload) => {
       const ended = rooms.endSessionBySocket(socket.id);
       if (!ended) return;
+      clearSessionGraceTimers(ended.session.sessionId);
       io.to(ended.peerSocketId).emit('session:ended', {
         sessionId: ended.session.sessionId,
         reason: String(payload?.reason || 'Peer disconnected').slice(0, 120),
@@ -558,8 +595,25 @@ function createSignalingServer(options = {}) {
       if (count <= 1) ipSocketCounts.delete(clientIp);
       else ipSocketCounts.set(clientIp, count - 1);
 
-      const events = rooms.unregisterSocket(socket.id);
-      if (events.endedSession) {
+      const events = rooms.markSocketDisconnected(socket.id);
+      if (events.gracePending) {
+        const key = `${events.sessionId}:${events.role}`;
+        const existing = graceTimers.get(key);
+        if (existing) clearTimeout(existing);
+        const timer = setTimeout(() => {
+          graceTimers.delete(key);
+          const expired = rooms.expireDisconnectedSocket(events.sessionId, events.role, events.oldSocketId);
+          if (expired) {
+            io.to(expired.peerSocketId).emit('session:ended', {
+              sessionId: expired.session.sessionId,
+              reason: 'Peer connection lost',
+            });
+          }
+        }, sessionGraceMs);
+        timer.unref?.();
+        graceTimers.set(key, timer);
+      } else if (events.endedSession) {
+        clearSessionGraceTimers(events.endedSession.session.sessionId);
         io.to(events.endedSession.peerSocketId).emit('session:ended', {
           sessionId: events.endedSession.session.sessionId,
           reason: 'Peer disconnected',

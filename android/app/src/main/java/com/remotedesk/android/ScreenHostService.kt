@@ -47,6 +47,8 @@ import io.socket.client.Socket
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -140,9 +142,37 @@ class ScreenHostService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var sessionId: String? = null
+    private var rejoinToken: String = ""
+    private var keepAliveTick: Int = 0
     private var captureWidth = 720
     private var captureHeight = 1280
     private var captureDpi = 320
+
+    private val keepAliveRunnable = object : Runnable {
+        override fun run() {
+            val sock = socket
+            if (currentState.isHosting) {
+                keepAliveTick += 1
+                if (sock?.connected() == true && sessionId == null && currentState.deviceId.isNotEmpty()) {
+                    sock.emit("host:heartbeat", JSONObject().apply { put("deviceId", currentState.deviceId) })
+                }
+                if (keepAliveTick % 8 == 0) { // Every ~4 min keeps Render warm during hosting/sessions
+                    Thread {
+                        try {
+                            val conn = (URL("$SIGNALING_URL/health").openConnection() as HttpURLConnection).apply {
+                                connectTimeout = 5000
+                                readTimeout = 5000
+                                requestMethod = "GET"
+                            }
+                            conn.responseCode
+                            conn.disconnect()
+                        } catch (_: Throwable) {}
+                    }.start()
+                }
+                mainHandler.postDelayed(this, 30_000L)
+            }
+        }
+    }
 
     private val frameSeq = AtomicInteger(0)
     private val ackedSeq = AtomicInteger(0)
@@ -353,6 +383,9 @@ class ScreenHostService : Service() {
                 ),
             )
             updateNotification("Waiting for remote connection…")
+            keepAliveTick = 0
+            mainHandler.removeCallbacks(keepAliveRunnable)
+            mainHandler.postDelayed(keepAliveRunnable, 30_000L)
             connectSocket(savedId, pin)
         } catch (e: Throwable) {
             stopHostingInternal("Could not start hosting: ${e.message ?: "error"}")
@@ -372,6 +405,26 @@ class ScreenHostService : Service() {
         socket = sock
 
         sock.on(Socket.EVENT_CONNECT) {
+            val activeSid = sessionId
+            val activeToken = rejoinToken
+            if (activeSid != null && activeToken.isNotEmpty()) {
+                publishState(currentState.copy(connectedToServer = true, statusNote = "Restoring active session…"))
+                val payload = JSONObject().apply {
+                    put("sessionId", activeSid)
+                    put("role", "host")
+                    put("rejoinToken", activeToken)
+                }
+                sock.emit("session:rejoin", payload, Ack { ackArgs ->
+                    val ack = ackArgs.firstOrNull() as? JSONObject
+                    if (ack?.optBoolean("ok") == true) {
+                        publishState(currentState.copy(statusNote = "Sharing live (reconnected)"))
+                    } else {
+                        cleanupActiveSession("Session expired while offline")
+                        registerHost(sock, preferredDeviceId.ifEmpty { currentState.deviceId }, pin.ifEmpty { currentState.pin })
+                    }
+                })
+                return@on
+            }
             publishState(currentState.copy(connectedToServer = true, statusNote = "Registering phone…"))
             registerHost(sock, preferredDeviceId.ifEmpty { currentState.deviceId }, pin.ifEmpty { currentState.pin })
         }
@@ -402,10 +455,12 @@ class ScreenHostService : Service() {
             val obj = args.firstOrNull() as? JSONObject ?: return@on
             if (obj.optString("role") != "host") return@on
             val sid = obj.optString("sessionId", "")
+            val token = obj.optString("rejoinToken", "")
             val peer = obj.optString("peerName", "Controller")
             val allowCtrl = obj.optBoolean("allowControl", false) && RemoteAccessibilityService.isEnabled(this)
 
             sessionId = sid
+            rejoinToken = token
             peerListening = false
             frameSeq.set(0)
             ackedSeq.set(0)
@@ -873,6 +928,7 @@ class ScreenHostService : Service() {
     private fun cleanupActiveSession(note: String) {
         streamingActive.set(false)
         sessionId = null
+        rejoinToken = ""
         peerListening = false
         stopSystemAudioCapture()
         stopMicCapture()
@@ -913,6 +969,7 @@ class ScreenHostService : Service() {
     }
 
     private fun stopHostingInternal(note: String) {
+        mainHandler.removeCallbacks(keepAliveRunnable)
         sessionId?.let {
             socket?.emit("session:end", JSONObject().apply { put("reason", note) })
         }
@@ -921,6 +978,7 @@ class ScreenHostService : Service() {
         socket?.off()
         socket = null
         sessionId = null
+        rejoinToken = ""
         stopCaptureResources()
         wakeLock?.let { if (it.isHeld) it.release() }
         publishState(

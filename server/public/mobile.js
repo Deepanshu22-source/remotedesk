@@ -94,6 +94,8 @@
   let qualityPreset = 'auto';
   let fileChannel = null;
   let sessionId = null;
+  let rejoinToken = '';
+  let keepWarmTimer = null;
   let hostName = 'Host';
   let hostPlatform = 'unknown';
   let swapCtrlMeta = false;
@@ -989,6 +991,11 @@
     clearLongPress();
 
     sessionId = null;
+    rejoinToken = '';
+    if (keepWarmTimer) {
+      clearInterval(keepWarmTimer);
+      keepWarmTimer = null;
+    }
     hostPlatform = 'unknown';
     swapCtrlMeta = false;
     sessionIceServers = null;
@@ -1113,6 +1120,15 @@
       clearTimeout(wakingTimer);
       $('serverPill').className = 'pill online';
       $('serverPillText').textContent = 'Online';
+      if (sessionId && rejoinToken) {
+        socket.emit('session:rejoin', { sessionId, role: 'controller', rejoinToken }, (ack) => {
+          if (!ack?.ok && !isWebRtcConnected() && sessionId) {
+            cleanupSession();
+            setStatus('Session expired while offline', 'error');
+            updateStageUI();
+          }
+        });
+      }
     });
 
     socket.on('disconnect', () => {
@@ -1142,6 +1158,11 @@
       if (data?.role !== 'controller') return;
       awaitingApproval = false;
       sessionId = data.sessionId;
+      rejoinToken = String(data.rejoinToken || '');
+      if (keepWarmTimer) clearInterval(keepWarmTimer);
+      keepWarmTimer = setInterval(() => {
+        if (sessionId) fetch('/health').catch(() => {});
+      }, 240_000);
       hostName = data.peerName || 'Host';
       hostPlatform = data.hostPlatform || 'unknown';
       sessionIceServers = mergeIceServers(getIceServers(), data.iceServers);

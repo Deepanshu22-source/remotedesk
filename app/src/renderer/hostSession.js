@@ -95,10 +95,14 @@
       this.pendingRequest = null;
 
       this.sessionId = null;
+      this.rejoinToken = '';
       this.peerName = '';
       this.allowControl = false;
       this.paused = false;
       this.sessionIceServers = null;
+      this.iceRestartTimer = null;
+      this.lastIceRestartAt = 0;
+      this.iceRestarting = false;
 
       this.pc = null;
       this.pendingIceCandidates = [];
@@ -162,6 +166,34 @@
       if (!this.socket) return;
 
       this.socket.on('connect', () => {
+        if (this.sessionId && this.rejoinToken) {
+          this.socket.emit(
+            'session:rejoin',
+            { sessionId: this.sessionId, role: 'host', rejoinToken: this.rejoinToken },
+            (ack) => {
+              if (ack?.ok) {
+                this.onLog('Signaling reconnected — active session preserved.');
+                this._syncMainAndServerState();
+                return;
+              }
+              if (this.sessionId) {
+                this._cleanupSession();
+                this.onEvent('session-ended', { reason: 'Session expired while offline' });
+              }
+              if (this.isHosting) {
+                this._registerOnServer({ preferredDeviceId: this.deviceId, keepExistingPin: true })
+                  .then(() => {
+                    this.onLog(`Reconnected — Host active (${this.deviceId})`);
+                    this.onEvent('hosting-changed', this.getState());
+                  })
+                  .catch((err) => {
+                    this.onLog(`Auto-reconnect failed: ${err.message}`);
+                  });
+              }
+            }
+          );
+          return;
+        }
         if (this.isHosting) {
           this._registerOnServer({ preferredDeviceId: this.deviceId, keepExistingPin: true })
             .then(() => {
@@ -193,6 +225,7 @@
       this.socket.on('session:approved', async (data) => {
         if (data?.role !== 'host') return;
         this.sessionId = data.sessionId;
+        this.rejoinToken = String(data.rejoinToken || '');
         this.peerName = data.peerName || 'Controller';
         const src = this.getSelectedSource();
         const isWindow = src?.kind === 'window';
@@ -563,6 +596,10 @@
         this.pc.onconnectionstatechange = () => {
           const state = this.pc?.connectionState;
           if (state === 'connected') {
+            if (this.iceRestartTimer) {
+              clearTimeout(this.iceRestartTimer);
+              this.iceRestartTimer = null;
+            }
             this._stopFallbackRelay();
             return;
           }
@@ -570,6 +607,9 @@
             if (this.sessionId) {
               this.onLog(`Direct WebRTC ${state} — enabling HTTPS relay fallback.`);
               this._startFallbackRelay();
+              if (state === 'failed') {
+                this._scheduleIceRestart();
+              }
             }
             return;
           }
@@ -771,6 +811,32 @@
       }
     }
 
+    _scheduleIceRestart() {
+      if (this.iceRestartTimer || !this.sessionId || !this.pc) return;
+      const elapsed = Date.now() - this.lastIceRestartAt;
+      const delayMs = elapsed >= 15_000 ? 3000 : Math.max(3000, 15_000 - elapsed);
+      this.iceRestartTimer = setTimeout(async () => {
+        this.iceRestartTimer = null;
+        if (!this.sessionId || !this.pc || !this.socket?.connected || this.iceRestarting) return;
+        if (this._isWebRtcConnected()) return;
+        this.iceRestarting = true;
+        this.lastIceRestartAt = Date.now();
+        try {
+          const offer = await this.pc.createOffer({ iceRestart: true });
+          await this.pc.setLocalDescription(offer);
+          this.socket.emit('webrtc:offer', {
+            sessionId: this.sessionId,
+            sdp: this.pc.localDescription.toJSON(),
+          });
+          this.onLog('Attempting automatic WebRTC ICE restart…');
+        } catch {
+          // Relay fallback keeps the session alive.
+        } finally {
+          this.iceRestarting = false;
+        }
+      }, delayMs);
+    }
+
     _startFallbackRelay() {
       if (this.fallbackInterval || !this.sessionId || !this.captureStream) return;
 
@@ -829,6 +895,9 @@
           this.fallbackCanvas.height = height;
           ctx.drawImage(this.pauseCanvas.canvas, 0, 0, width, height);
         } else {
+          if (this.fallbackVideo?.paused) {
+            this.fallbackVideo.play().catch(() => {});
+          }
           const vw = this.fallbackVideo?.videoWidth || 0;
           const vh = this.fallbackVideo?.videoHeight || 0;
           if (!vw || !vh) return;
@@ -1474,7 +1543,14 @@
         this.duckTimer = null;
       }
       this.duckUntil = 0;
+      if (this.iceRestartTimer) {
+        clearTimeout(this.iceRestartTimer);
+        this.iceRestartTimer = null;
+      }
+      this.iceRestarting = false;
+      this.lastIceRestartAt = 0;
       this.sessionId = null;
+      this.rejoinToken = '';
       this.peerName = '';
       this.allowControl = false;
       this.paused = false;
