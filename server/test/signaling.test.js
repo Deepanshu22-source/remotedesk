@@ -668,16 +668,18 @@ describe('RemoteDesk signaling server', () => {
     }
   });
 
-  it('serves short download redirects, winPortableUrl, and SHA-256 verified /install.ps1', async () => {
+  it('serves short download redirects, winPortableUrl, macZipUrl, and SHA-256 verified /install.ps1 and /install.sh', async () => {
     const infoRes = await fetch(`${baseUrl}/api/info`);
     assert.equal(infoRes.status, 200);
     const info = await infoRes.json();
     assert.match(info.downloads.winPortableUrl, /RemoteDesk-Windows-Portable\.exe$/);
+    assert.match(info.downloads.macZipUrl, /RemoteDesk-Mac\.zip$/);
 
     for (const [route, pattern] of [
       ['/win', /RemoteDesk-Windows-Setup\.exe|\/downloads\/win/],
       ['/win-portable', /RemoteDesk-Windows-Portable\.exe/],
       ['/mac', /RemoteDesk-Mac\.dmg|\/downloads\/mac/],
+      ['/mac-zip', /RemoteDesk-Mac\.zip/],
       ['/android', /RemoteDesk-Android\.apk/],
     ]) {
       const res = await fetch(`${baseUrl}${route}`, { redirect: 'manual' });
@@ -693,6 +695,16 @@ describe('RemoteDesk signaling server', () => {
     assert.match(psBody, /SHA256SUMS\.txt/);
     assert.match(psBody, /RemoteDesk-Windows-Setup\.exe/);
     assert.match(psBody, /Unblock-File/);
+
+    const shRes = await fetch(`${baseUrl}/install.sh`);
+    assert.equal(shRes.status, 200);
+    assert.match(shRes.headers.get('content-type') || '', /text\/plain/i);
+    const shBody = await shRes.text();
+    assert.match(shBody, /shasum -a 256/);
+    assert.match(shBody, /SHA256SUMS\.txt/);
+    assert.match(shBody, /RemoteDesk-Mac\.zip/);
+    assert.match(shBody, /codesign --verify --deep --strict/);
+    assert.match(shBody, /\/Applications\/RemoteDesk\.app/);
   });
 
   it('keeps active sessions alive across brief disconnects via session:rejoin and expires after grace window', async () => {

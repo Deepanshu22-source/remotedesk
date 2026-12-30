@@ -1932,9 +1932,36 @@
 
     const desktopLink = $('desktopPreviewLink');
     const isWindowsVisitor = /Win/i.test(ua);
+    const isMacDesktopVisitor = !isWindowsVisitor && !isAndroid && !isIPad && !isIPhone;
     const macTip = $('macGatekeeperTip');
-    if (macTip && (isWindowsVisitor || isAndroid || isIPad || isIPhone)) {
+    const macQuickInstall = $('macQuickInstall');
+    const macInstallCmdEl = $('macInstallCmd');
+    const copyMacInstallBtn = $('btnCopyMacInstall');
+    if (macTip && !isMacDesktopVisitor) {
       macTip.classList.add('hidden');
+    }
+    if (isMacDesktopVisitor) {
+      if (macInstallCmdEl) {
+        macInstallCmdEl.textContent = `curl -fsSL ${window.location.origin}/install.sh | bash`;
+      }
+      macQuickInstall?.classList.remove('hidden');
+    }
+    if (copyMacInstallBtn) {
+      copyMacInstallBtn.addEventListener('click', async () => {
+        const cmd = macInstallCmdEl?.textContent || `curl -fsSL ${window.location.origin}/install.sh | bash`;
+        try {
+          await navigator.clipboard.writeText(cmd);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = cmd;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand?.('copy');
+          ta.remove();
+        }
+        copyMacInstallBtn.textContent = 'Copied';
+        setTimeout(() => { copyMacInstallBtn.textContent = 'Copy'; }, 1500);
+      });
     }
     const winQuickInstall = $('winQuickInstall');
     const winSmartScreenTip = $('winSmartScreenTip');
@@ -2016,6 +2043,10 @@
           linkApkDl.textContent = 'Android (.apk)';
         }
       } else {
+        if (isMacDesktopVisitor) {
+          btnPrimaryDl.classList.remove('btn-tonal');
+          btnPrimaryDl.classList.add('btn-primary');
+        }
         btnPrimaryDl.href = downloads.macUrl;
         btnPrimaryDl.textContent = 'Download for macOS (.dmg)';
         linkAltDl.href = downloads.winUrl;

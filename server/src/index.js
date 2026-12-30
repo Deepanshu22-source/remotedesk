@@ -136,6 +136,9 @@ function createSignalingServer(options = {}) {
   const defaultMacDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_MAC_URL ||
     'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Mac.dmg';
+  const defaultMacZipDownloadUrl =
+    process.env.PUBLIC_DOWNLOAD_MAC_ZIP_URL ||
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Mac.zip';
   const defaultWinDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_WIN_URL ||
     'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Setup.exe';
@@ -173,8 +176,81 @@ function createSignalingServer(options = {}) {
   app.get('/mac', (_req, res) => {
     res.redirect(302, hasLocalDmg ? '/downloads/mac' : defaultMacDownloadUrl);
   });
+  app.get('/mac-zip', (_req, res) => {
+    res.redirect(302, defaultMacZipDownloadUrl);
+  });
   app.get('/android', (_req, res) => {
     res.redirect(302, defaultApkDownloadUrl);
+  });
+
+  app.get('/install.sh', (_req, res) => {
+    const safeZipUrl = defaultMacZipDownloadUrl.replace(/'/g, "'\\''");
+    const safeSumsUrl = defaultChecksumsUrl.replace(/'/g, "'\\''");
+    const script = [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      '',
+      'if [ "$(uname -s)" != "Darwin" ]; then',
+      '  echo "Error: /install.sh is for macOS. On Windows use /install.ps1." >&2',
+      '  exit 1',
+      'fi',
+      '',
+      `ZIP_URL='${safeZipUrl}'`,
+      `SUMS_URL='${safeSumsUrl}'`,
+      'TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/remotedesk-install.XXXXXX")"',
+      'trap \'rm -rf "$TMP_DIR"\' EXIT',
+      '',
+      'echo "==> Downloading RemoteDesk for macOS..."',
+      '/usr/bin/curl -fL --retry 2 -o "$TMP_DIR/RemoteDesk-Mac.zip" "$ZIP_URL"',
+      '/usr/bin/curl -fsSL --retry 2 -o "$TMP_DIR/SHA256SUMS.txt" "$SUMS_URL"',
+      '',
+      'EXPECTED="$(awk \'$2 == "RemoteDesk-Mac.zip" || $2 == "*RemoteDesk-Mac.zip" { print tolower($1); exit }\' "$TMP_DIR/SHA256SUMS.txt")"',
+      'if [ -z "$EXPECTED" ]; then',
+      '  echo "Error: Could not find SHA-256 entry for RemoteDesk-Mac.zip in SHA256SUMS.txt." >&2',
+      '  exit 1',
+      'fi',
+      '',
+      'ACTUAL="$(/usr/bin/shasum -a 256 "$TMP_DIR/RemoteDesk-Mac.zip" | awk \'{ print tolower($1) }\')"',
+      'if [ "$ACTUAL" != "$EXPECTED" ]; then',
+      '  echo "Error: SHA-256 verification failed! Expected $EXPECTED, got $ACTUAL." >&2',
+      '  exit 1',
+      'fi',
+      'echo "==> SHA-256 verified ($ACTUAL)."',
+      '',
+      'mkdir -p "$TMP_DIR/extracted"',
+      '/usr/bin/ditto -x -k "$TMP_DIR/RemoteDesk-Mac.zip" "$TMP_DIR/extracted"',
+      'STAGED_APP="$(find "$TMP_DIR/extracted" -maxdepth 2 -name "*.app" | head -n 1)"',
+      'if [ -z "$STAGED_APP" ]; then',
+      '  echo "Error: Extracted archive did not contain RemoteDesk.app." >&2',
+      '  exit 1',
+      'fi',
+      '',
+      '/usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true',
+      '/usr/bin/codesign --verify --deep --strict "$STAGED_APP"',
+      '',
+      'osascript -e \'tell application "RemoteDesk" to quit\' 2>/dev/null || true',
+      'pkill -x RemoteDesk 2>/dev/null || true',
+      '',
+      'echo "==> Installing to /Applications/RemoteDesk.app..."',
+      'if [ -w "/Applications" ]; then',
+      '  rm -rf "/Applications/RemoteDesk.app"',
+      '  /usr/bin/ditto "$STAGED_APP" "/Applications/RemoteDesk.app"',
+      '  /usr/bin/xattr -cr "/Applications/RemoteDesk.app" 2>/dev/null || true',
+      'else',
+      '  echo "==> Administrator password required to write to /Applications:"',
+      '  sudo rm -rf "/Applications/RemoteDesk.app"',
+      '  sudo /usr/bin/ditto "$STAGED_APP" "/Applications/RemoteDesk.app"',
+      '  sudo /usr/bin/xattr -cr "/Applications/RemoteDesk.app" 2>/dev/null || true',
+      'fi',
+      '',
+      'echo "==> Launching RemoteDesk..."',
+      '/usr/bin/open -a "/Applications/RemoteDesk.app"',
+      'echo "==> Done! RemoteDesk is installed in /Applications/RemoteDesk.app."',
+      '',
+    ].join('\n');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).send(script);
   });
 
   app.get('/install.ps1', (_req, res) => {
@@ -224,6 +300,7 @@ function createSignalingServer(options = {}) {
       desktopPreview: hasDesktopPreview,
       downloads: {
         macUrl: hasLocalDmg ? '/downloads/mac' : defaultMacDownloadUrl,
+        macZipUrl: defaultMacZipDownloadUrl,
         winUrl: hasLocalExe ? '/downloads/win' : defaultWinDownloadUrl,
         winPortableUrl: defaultWinPortableDownloadUrl,
         apkUrl: defaultApkDownloadUrl,
