@@ -135,35 +135,35 @@ function createSignalingServer(options = {}) {
     process.env.PUBLIC_RELEASES_URL || 'https://github.com/Deepanshu22-source/remotedesk/releases/latest';
   const defaultMacDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_MAC_URL ||
-    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Mac.dmg';
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/Duo-Mac.dmg';
   const defaultMacZipDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_MAC_ZIP_URL ||
-    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Mac.zip';
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/Duo-Mac.zip';
   const defaultWinDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_WIN_URL ||
-    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Setup.exe';
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/Duo-Windows-Setup.exe';
   const defaultWinPortableDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_WIN_PORTABLE_URL ||
-    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Portable.exe';
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/Duo-Windows-Portable.exe';
   const defaultChecksumsUrl =
     process.env.PUBLIC_DOWNLOAD_CHECKSUMS_URL ||
     'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/SHA256SUMS.txt';
   const defaultApkDownloadUrl =
     process.env.PUBLIC_DOWNLOAD_ANDROID_URL ||
-    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Android.apk';
-  const localDmgPath = path.join(__dirname, '..', '..', 'app', 'dist', 'RemoteDesk-1.0.0-arm64.dmg');
-  const localExePath = path.join(__dirname, '..', '..', 'app', 'dist', 'RemoteDesk Setup 1.0.0.exe');
+    'https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/Duo-Android.apk';
+  const localDmgPath = path.join(__dirname, '..', '..', 'app', 'dist', 'Duo-1.0.0-arm64.dmg');
+  const localExePath = path.join(__dirname, '..', '..', 'app', 'dist', 'Duo Setup 1.0.0.exe');
   const hasLocalDmg = fs.existsSync(localDmgPath);
   const hasLocalExe = fs.existsSync(localExePath);
 
   if (hasLocalDmg) {
     app.get('/downloads/mac', (_req, res) => {
-      res.download(localDmgPath, 'RemoteDesk-Mac.dmg');
+      res.download(localDmgPath, 'Duo-Mac.dmg');
     });
   }
   if (hasLocalExe) {
     app.get('/downloads/win', (_req, res) => {
-      res.download(localExePath, 'RemoteDesk-Windows-Setup.exe');
+      res.download(localExePath, 'Duo-Windows-Setup.exe');
     });
   }
 
@@ -197,20 +197,20 @@ function createSignalingServer(options = {}) {
       '',
       `ZIP_URL='${safeZipUrl}'`,
       `SUMS_URL='${safeSumsUrl}'`,
-      'TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/remotedesk-install.XXXXXX")"',
+      'TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/duo-install.XXXXXX")"',
       'trap \'rm -rf "$TMP_DIR"\' EXIT',
       '',
-      'echo "==> Downloading RemoteDesk for macOS..."',
-      '/usr/bin/curl -fL --retry 2 -o "$TMP_DIR/RemoteDesk-Mac.zip" "$ZIP_URL"',
+      'echo "==> Downloading Duo for macOS..."',
+      '/usr/bin/curl -fL --retry 2 -o "$TMP_DIR/Duo-Mac.zip" "$ZIP_URL"',
       '/usr/bin/curl -fsSL --retry 2 -o "$TMP_DIR/SHA256SUMS.txt" "$SUMS_URL"',
       '',
-      'EXPECTED="$(awk \'$2 == "RemoteDesk-Mac.zip" || $2 == "*RemoteDesk-Mac.zip" { print tolower($1); exit }\' "$TMP_DIR/SHA256SUMS.txt")"',
+      'EXPECTED="$(awk \'$2 == "Duo-Mac.zip" || $2 == "*Duo-Mac.zip" { print tolower($1); exit }\' "$TMP_DIR/SHA256SUMS.txt")"',
       'if [ -z "$EXPECTED" ]; then',
-      '  echo "Error: Could not find SHA-256 entry for RemoteDesk-Mac.zip in SHA256SUMS.txt." >&2',
+      '  echo "Error: Could not find SHA-256 entry for Duo-Mac.zip in SHA256SUMS.txt." >&2',
       '  exit 1',
       'fi',
       '',
-      'ACTUAL="$(/usr/bin/shasum -a 256 "$TMP_DIR/RemoteDesk-Mac.zip" | awk \'{ print tolower($1) }\')"',
+      'ACTUAL="$(/usr/bin/shasum -a 256 "$TMP_DIR/Duo-Mac.zip" | awk \'{ print tolower($1) }\')"',
       'if [ "$ACTUAL" != "$EXPECTED" ]; then',
       '  echo "Error: SHA-256 verification failed! Expected $EXPECTED, got $ACTUAL." >&2',
       '  exit 1',
@@ -218,34 +218,36 @@ function createSignalingServer(options = {}) {
       'echo "==> SHA-256 verified ($ACTUAL)."',
       '',
       'mkdir -p "$TMP_DIR/extracted"',
-      '/usr/bin/ditto -x -k "$TMP_DIR/RemoteDesk-Mac.zip" "$TMP_DIR/extracted"',
+      '/usr/bin/ditto -x -k "$TMP_DIR/Duo-Mac.zip" "$TMP_DIR/extracted"',
       'STAGED_APP="$(find "$TMP_DIR/extracted" -maxdepth 2 -name "*.app" | head -n 1)"',
       'if [ -z "$STAGED_APP" ]; then',
-      '  echo "Error: Extracted archive did not contain RemoteDesk.app." >&2',
+      '  echo "Error: Extracted archive did not contain Duo.app." >&2',
       '  exit 1',
       'fi',
       '',
       '/usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true',
       '/usr/bin/codesign --verify --deep --strict "$STAGED_APP"',
       '',
+      'osascript -e \'tell application "Duo" to quit\' 2>/dev/null || true',
       'osascript -e \'tell application "RemoteDesk" to quit\' 2>/dev/null || true',
+      'pkill -x Duo 2>/dev/null || true',
       'pkill -x RemoteDesk 2>/dev/null || true',
       '',
-      'echo "==> Installing to /Applications/RemoteDesk.app..."',
+      'echo "==> Installing to /Applications/Duo.app..."',
       'if [ -w "/Applications" ]; then',
-      '  rm -rf "/Applications/RemoteDesk.app"',
-      '  /usr/bin/ditto "$STAGED_APP" "/Applications/RemoteDesk.app"',
-      '  /usr/bin/xattr -cr "/Applications/RemoteDesk.app" 2>/dev/null || true',
+      '  rm -rf "/Applications/Duo.app" "/Applications/RemoteDesk.app"',
+      '  /usr/bin/ditto "$STAGED_APP" "/Applications/Duo.app"',
+      '  /usr/bin/xattr -cr "/Applications/Duo.app" 2>/dev/null || true',
       'else',
       '  echo "==> Administrator password required to write to /Applications:"',
-      '  sudo rm -rf "/Applications/RemoteDesk.app"',
-      '  sudo /usr/bin/ditto "$STAGED_APP" "/Applications/RemoteDesk.app"',
-      '  sudo /usr/bin/xattr -cr "/Applications/RemoteDesk.app" 2>/dev/null || true',
+      '  sudo rm -rf "/Applications/Duo.app" "/Applications/RemoteDesk.app"',
+      '  sudo /usr/bin/ditto "$STAGED_APP" "/Applications/Duo.app"',
+      '  sudo /usr/bin/xattr -cr "/Applications/Duo.app" 2>/dev/null || true',
       'fi',
       '',
-      'echo "==> Launching RemoteDesk..."',
-      '/usr/bin/open -a "/Applications/RemoteDesk.app"',
-      'echo "==> Done! RemoteDesk is installed in /Applications/RemoteDesk.app."',
+      'echo "==> Launching Duo..."',
+      '/usr/bin/open -a "/Applications/Duo.app"',
+      'echo "==> Done! Duo is installed in /Applications/Duo.app."',
       '',
     ].join('\n');
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -261,24 +263,24 @@ function createSignalingServer(options = {}) {
       '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
       `$exeUrl = '${safeExeUrl}'`,
       `$sumsUrl = '${safeSumsUrl}'`,
-      "$tmpDir = Join-Path $env:TEMP ('RemoteDesk-Install-' + [guid]::NewGuid().ToString('N'))",
+      "$tmpDir = Join-Path $env:TEMP ('Duo-Install-' + [guid]::NewGuid().ToString('N'))",
       'New-Item -ItemType Directory -Path $tmpDir | Out-Null',
-      "$exePath = Join-Path $tmpDir 'RemoteDesk-Windows-Setup.exe'",
+      "$exePath = Join-Path $tmpDir 'Duo-Windows-Setup.exe'",
       "$sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'",
       'try {',
-      "  Write-Host 'Downloading RemoteDesk for Windows...' -ForegroundColor Cyan",
+      "  Write-Host 'Downloading Duo for Windows...' -ForegroundColor Cyan",
       '  Invoke-WebRequest -Uri $exeUrl -OutFile $exePath -UseBasicParsing',
       '  Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing',
-      "  $match = Get-Content -Path $sumsPath | Where-Object { $_ -match '^([a-fA-F0-9]{64})\\s+\\*?RemoteDesk-Windows-Setup\\.exe$' } | Select-Object -First 1",
+      "  $match = Get-Content -Path $sumsPath | Where-Object { $_ -match '^([a-fA-F0-9]{64})\\s+\\*?Duo-Windows-Setup\\.exe$' } | Select-Object -First 1",
       '  if (-not $match) {',
-      "    throw 'Could not find SHA-256 entry for RemoteDesk-Windows-Setup.exe in SHA256SUMS.txt.'",
+      "    throw 'Could not find SHA-256 entry for Duo-Windows-Setup.exe in SHA256SUMS.txt.'",
       '  }',
       '  $expected = ($Matches[1]).ToLowerInvariant()',
       '  $actual = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()',
       '  if ($actual -ne $expected) {',
       "    throw \"SHA-256 verification failed! Expected $expected, got $actual.\"",
       '  }',
-      "  Write-Host 'SHA-256 verified. Installing and launching RemoteDesk...' -ForegroundColor Green",
+      "  Write-Host 'SHA-256 verified. Installing and launching Duo...' -ForegroundColor Green",
       '  Unblock-File -Path $exePath -ErrorAction SilentlyContinue',
       '  Start-Process -FilePath $exePath -Wait',
       '} finally {',
@@ -293,7 +295,7 @@ function createSignalingServer(options = {}) {
 
   app.get('/api/info', (_req, res) => {
     res.json({
-      service: 'RemoteDesk Signaling Server',
+      service: 'Duo Signaling Server',
       health: '/health',
       lanAddresses: getLanAddresses(),
       turnProvider: getTurnProviderName(options.iceEnv || process.env),
@@ -721,7 +723,7 @@ if (require.main === module) {
   const host = process.env.BIND_HOST || '0.0.0.0';
   const { httpServer } = createSignalingServer();
   httpServer.listen(port, host, () => {
-    console.log(`RemoteDesk signaling server listening on http://localhost:${port}`);
+    console.log(`Duo signaling server listening on http://localhost:${port}`);
     console.log(`TURN relay mode: ${getTurnProviderName(process.env)}`);
     const lanIps = getLanAddresses();
     for (const ip of lanIps) {

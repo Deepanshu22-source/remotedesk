@@ -1,6 +1,6 @@
 {
   "name": "remotedesk-app",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "description": "Consent-based cross-platform remote desktop app built with Electron, WebRTC, and nut-js",
   "main": "src/main/main.js",
   "scripts": {
@@ -24,7 +24,7 @@
   },
   "build": {
     "appId": "com.remotedesktop.app",
-    "productName": "RemoteDesk",
+    "productName": "Duo",
     "npmRebuild": false,
     "directories": {
       "output": "dist"
@@ -66,9 +66,9 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
-        "NSScreenCaptureUsageDescription": "RemoteDesk needs Screen Recording permission to stream your selected screen or window during an approved remote session.",
-        "NSAccessibilityUsageDescription": "RemoteDesk needs Accessibility permission to execute mouse and keyboard input when you explicitly allow remote control.",
-        "NSMicrophoneUsageDescription": "RemoteDesk uses your microphone only when you explicitly turn Mic ON during a remote session."
+        "NSScreenCaptureUsageDescription": "Duo needs Screen Recording permission to stream your selected screen or window during an approved remote session.",
+        "NSAccessibilityUsageDescription": "Duo needs Accessibility permission to execute mouse and keyboard input when you explicitly allow remote control.",
+        "NSMicrophoneUsageDescription": "Duo uses your microphone only when you explicitly turn Mic ON during a remote session."
       }
     },
     "afterSign": "scripts/notarize.js",
@@ -96,10 +96,10 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "runAfterFinish": true,
-      "artifactName": "RemoteDesk-Setup-${version}.${ext}"
+      "artifactName": "Duo-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "RemoteDesk-Portable-${version}.${ext}"
+      "artifactName": "Duo-Portable-${version}.${ext}"
     }
   }
 }

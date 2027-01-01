@@ -351,13 +351,13 @@ function updateTrayUI() {
   if (!tray) return;
   tray.setImage(loadTrayIcon(hostState.active));
 
-  let tooltip = 'RemoteDesk — Idle';
+  let tooltip = 'Duo — Idle';
   if (hostState.active) {
     tooltip = hostState.paused
-      ? `RemoteDesk — Paused (${hostState.peerName || 'Peer'})`
-      : `RemoteDesk — Connected (Live: ${hostState.peerName || 'Peer'})`;
+      ? `Duo — Paused (${hostState.peerName || 'Peer'})`
+      : `Duo — Connected (Live: ${hostState.peerName || 'Peer'})`;
   } else if (hostState.hosting) {
-    tooltip = 'RemoteDesk — Hosting (Waiting for Peer)';
+    tooltip = 'Duo — Hosting (Waiting for Peer)';
   }
   tray.setToolTip(tooltip);
 
@@ -368,8 +368,8 @@ function updateTrayUI() {
           ? `Paused — ${hostState.peerName || 'Remote Peer'}`
           : `Connected (Live) — ${hostState.peerName || 'Remote Peer'}`
         : hostState.hosting
-          ? 'RemoteDesk — Hosting (Waiting for Peer)'
-          : 'RemoteDesk — Ready (No Active Session)',
+          ? 'Duo — Hosting (Waiting for Peer)'
+          : 'Duo — Ready (No Active Session)',
       enabled: false,
     },
     { type: 'separator' },
@@ -417,7 +417,7 @@ function updateTrayUI() {
       },
     },
     {
-      label: 'Quit RemoteDesk',
+      label: 'Quit Duo',
       click: () => {
         isQuitting = true;
         app.quit();
@@ -508,7 +508,7 @@ function createMainWindow() {
     minWidth: 880,
     minHeight: 620,
     show: !IS_SMOKE,
-    title: 'RemoteDesk',
+    title: 'Duo',
     backgroundColor: '#202124',
     icon: path.join(ASSETS_DIR, 'icon.png'),
     webPreferences: {
@@ -870,7 +870,7 @@ function registerIpcHandlers() {
     const name = String(info?.controllerName || 'Your remote device').slice(0, 80);
     if (Notification.isSupported()) {
       const note = new Notification({
-        title: 'RemoteDesk — Remote Session Connected',
+        title: 'Duo — Remote Session Connected',
         body: `${name} connected using your unattended password. Press ${process.platform === 'darwin' ? 'Cmd+Shift+Esc' : 'Ctrl+Shift+Esc'} anytime to disconnect.`,
       });
       note.on('click', () => {
@@ -888,8 +888,8 @@ function registerIpcHandlers() {
     const name = String(info?.controllerName || 'Someone').slice(0, 80);
     if (Notification.isSupported()) {
       const note = new Notification({
-        title: 'RemoteDesk — Connection Request',
-        body: `${name} is requesting to view your screen. Open RemoteDesk to approve or decline.`,
+        title: 'Duo — Connection Request',
+        body: `${name} is requesting to view your screen. Open Duo to approve or decline.`,
       });
       note.on('click', () => {
         if (mainWindow) {
@@ -916,7 +916,7 @@ function registerIpcHandlers() {
 }
 
 app.whenReady().then(() => {
-  downloadsDir = path.join(app.getPath('downloads'), 'RemoteDesk');
+  downloadsDir = path.join(app.getPath('downloads'), 'Duo');
   hostFileReceiver = new FileReceiver({ baseDir: downloadsDir });
   controllerFileReceiver = new FileReceiver({ baseDir: downloadsDir });
   nutLoadResult = inputController.load();

@@ -1996,7 +1996,7 @@
     const copyMacFixBtn = $('btnCopyMacFix');
     if (copyMacFixBtn) {
       copyMacFixBtn.addEventListener('click', async () => {
-        const cmd = $('macFixCmd')?.textContent || 'xattr -cr /Applications/RemoteDesk.app && open -a RemoteDesk';
+        const cmd = $('macFixCmd')?.textContent || 'xattr -cr /Applications/Duo.app && open -a Duo';
         try {
           await navigator.clipboard.writeText(cmd);
         } catch {

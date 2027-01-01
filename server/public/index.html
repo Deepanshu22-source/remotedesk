@@ -7,7 +7,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>RemoteDesk</title>
+  <title>Duo</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/png" href="/icon-192.png" />
   <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -19,7 +19,7 @@
     <header class="connect-header">
       <div class="brand">
         <img src="/icon-192.png" alt="" class="brand-icon" width="32" height="32" />
-        <h1>RemoteDesk</h1>
+        <h1>Duo</h1>
       </div>
       <div class="header-right">
         <a id="desktopPreviewLink" href="/desktop/" class="text-link hidden">Desktop UI →</a>
@@ -103,20 +103,20 @@
     <section id="downloadCard" class="connect-card download-card">
       <div>
         <h2>Share a computer or Android phone</h2>
-        <p class="card-sub">Install RemoteDesk on the Mac, Windows PC, or Android phone you want to access remotely.</p>
+        <p class="card-sub">Install Duo on the Mac, Windows PC, or Android phone you want to access remotely.</p>
         <p id="mobileHostHint" class="card-sub hidden" style="margin-top:6px;">On iPad / iPhone, connect directly above. On Android, install the APK below to share this phone's screen too.</p>
       </div>
       <div class="download-actions">
         <a
           id="btnDownloadPrimary"
-          href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Mac.dmg"
+          href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/Duo-Mac.dmg"
           class="btn btn-tonal btn-block download-btn"
         >
           Download for macOS (.dmg)
         </a>
         <a
           id="btnDownloadPortable"
-          href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Portable.exe"
+          href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/Duo-Windows-Portable.exe"
           class="btn btn-tonal btn-block download-btn hidden"
         >
           Portable for Windows (.exe — No Install)
@@ -125,7 +125,7 @@
         <div class="download-alt-row">
           <a
             id="linkDownloadAlt"
-            href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Windows-Setup.exe"
+            href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/Duo-Windows-Setup.exe"
             class="text-link"
           >
             Windows (.exe)
@@ -133,7 +133,7 @@
           <span class="dot-sep">·</span>
           <a
             id="linkDownloadApk"
-            href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/RemoteDesk-Android.apk"
+            href="https://github.com/Deepanshu22-source/remotedesk/releases/latest/download/Duo-Android.apk"
             class="text-link"
           >
             Android (.apk)
@@ -173,12 +173,12 @@
         </div>
       </div>
       <details id="macGatekeeperTip" class="mac-open-tip">
-        <summary>Mac shows '"RemoteDesk.app" Not Opened' or "unverified"?</summary>
+        <summary>Mac shows '"Duo.app" Not Opened' or "unverified"?</summary>
         <div class="mac-tip-body">
           <p><strong>1. Without Terminal:</strong> Click <strong>Done</strong> (not <em>Move to Trash</em>) → open <strong>System Settings → Privacy &amp; Security</strong> → scroll down and click <strong>Open Anyway</strong>.</p>
-          <p><strong>2. Or via Terminal</strong> (after dragging <strong>RemoteDesk</strong> into <strong>Applications</strong>):</p>
+          <p><strong>2. Or via Terminal</strong> (after dragging <strong>Duo</strong> into <strong>Applications</strong>):</p>
           <div class="cmd-copy-row">
-            <code id="macFixCmd">xattr -cr /Applications/RemoteDesk.app &amp;&amp; open -a RemoteDesk</code>
+            <code id="macFixCmd">xattr -cr /Applications/Duo.app &amp;&amp; open -a Duo</code>
             <button id="btnCopyMacFix" type="button" class="chip-btn">Copy</button>
           </div>
         </div>

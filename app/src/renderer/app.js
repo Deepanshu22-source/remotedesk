@@ -762,7 +762,7 @@
       await window.remoteDesk.resetMacPermissions(!cur.accessibility ? 'all' : 'screen');
       const hint = $('macPermModalHint');
       if (hint) {
-        hint.textContent = 'System Settings opened. Turn RemoteDesk ON in Screen Recording (and Accessibility), then click "2. Restart RemoteDesk" or "Check Again & Generate Code".';
+        hint.textContent = 'System Settings opened. Turn Duo ON in Screen Recording (and Accessibility), then click "2. Restart Duo" or "Check Again & Generate Code".';
         hint.classList.remove('hidden');
       }
     });
@@ -778,7 +778,7 @@
         } else {
           const hint = $('macPermModalHint');
           if (hint) {
-            hint.textContent = 'macOS still reports Screen Recording off for this process — click "2. Restart RemoteDesk" after enabling the switch.';
+            hint.textContent = 'macOS still reports Screen Recording off for this process — click "2. Restart Duo" after enabling the switch.';
             hint.classList.remove('hidden');
           }
         }
@@ -1199,7 +1199,7 @@
     const dismissBtn = $('btnBannerDismissUpdate');
 
     if (versionLabel) {
-      versionLabel.textContent = `RemoteDesk v${st.currentVersion || appInfo?.version || '1.0.0'}`;
+      versionLabel.textContent = `Duo v${st.currentVersion || appInfo?.version || '1.0.0'}`;
     }
 
     const busy = st.status === 'checking' || st.status === 'downloading' || st.status === 'installing';
@@ -1231,7 +1231,7 @@
       } else if (st.status === 'downloading') {
         statusLabel.textContent = `Downloading v${st.latestVersion}: ${st.percent || 0}%`;
       } else if (st.status === 'installing') {
-        statusLabel.textContent = `Verifying & installing v${st.latestVersion} — RemoteDesk will restart automatically.`;
+        statusLabel.textContent = `Verifying & installing v${st.latestVersion} — Duo will restart automatically.`;
       } else if (st.status === 'up-to-date') {
         statusLabel.textContent = `You're up to date (v${st.currentVersion}).`;
       } else if (st.status === 'error') {
@@ -1250,7 +1250,7 @@
     if (!showBanner) return;
 
     if (st.status === 'available') {
-      bannerText.textContent = `RemoteDesk v${st.latestVersion} is available (you have v${st.currentVersion}).`;
+      bannerText.textContent = `Duo v${st.latestVersion} is available (you have v${st.currentVersion}).`;
       progressWrap?.classList.add('hidden');
       installBtn?.classList.remove('hidden');
       if (installBtn) {
@@ -1448,7 +1448,7 @@
     }
 
     connectSignaling(settings.signalingUrl);
-    addLog(`RemoteDesk ready (${appInfo.platform} ${appInfo.arch}).`);
+    addLog(`Duo ready (${appInfo.platform} ${appInfo.arch}).`);
   }
 
   init();

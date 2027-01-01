@@ -1370,7 +1370,7 @@
           const perm = await window.remoteDesk.requestMicAccess();
           if (!perm?.granted) {
             const msg = perm?.status === 'denied' || perm?.status === 'restricted'
-              ? 'Microphone permission denied. Allow RemoteDesk in System Settings → Privacy & Security → Microphone.'
+              ? 'Microphone permission denied. Allow Duo in System Settings → Privacy & Security → Microphone.'
               : 'Microphone permission was not granted.';
             this.onLog(msg);
             return { ok: false, error: msg, status: perm?.status };

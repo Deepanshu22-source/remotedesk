@@ -49,57 +49,57 @@ describe('autoUpdater', () => {
     assert.equal(isTrustedReleaseUrl('https://evil.example.com/RemoteDesk-Mac.zip'), false);
   });
 
-  it('selects RemoteDesk-Mac.zip first on darwin, falls back to .dmg, and selects .exe on win32', () => {
+  it('selects Duo-Mac.zip first on darwin, falls back to .dmg, and selects setup .exe on win32', () => {
     const assets = [
       {
-        name: 'RemoteDesk-Mac.dmg',
+        name: 'Duo-Mac.dmg',
         size: 100,
-        browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.8/RemoteDesk-Mac.dmg',
+        browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.16/Duo-Mac.dmg',
         digest: `sha256:${'a'.repeat(64)}`,
       },
       {
-        name: 'RemoteDesk-Mac.zip',
+        name: 'Duo-Mac.zip',
         size: 90,
-        browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.8/RemoteDesk-Mac.zip',
+        browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.16/Duo-Mac.zip',
         digest: `sha256:${'b'.repeat(64)}`,
       },
       {
-        name: 'RemoteDesk-Windows-Portable.exe',
+        name: 'Duo-Windows-Portable.exe',
         size: 105,
-        browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.8/RemoteDesk-Windows-Portable.exe',
+        browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.16/Duo-Windows-Portable.exe',
         digest: `sha256:${'d'.repeat(64)}`,
       },
       {
-        name: 'RemoteDesk-Windows-Setup.exe',
+        name: 'Duo-Windows-Setup.exe',
         size: 110,
-        browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.8/RemoteDesk-Windows-Setup.exe',
+        browser_download_url: 'https://github.com/Deepanshu22-source/remotedesk/releases/download/v1.0.16/Duo-Windows-Setup.exe',
         digest: `sha256:${'c'.repeat(64)}`,
       },
     ];
 
     const macZip = selectReleaseAsset(assets, 'darwin');
-    assert.equal(macZip.name, 'RemoteDesk-Mac.zip');
+    assert.equal(macZip.name, 'Duo-Mac.zip');
     assert.equal(macZip.sha256, 'b'.repeat(64));
 
     const macDmg = selectReleaseAsset([assets[0]], 'darwin');
-    assert.equal(macDmg.name, 'RemoteDesk-Mac.dmg');
+    assert.equal(macDmg.name, 'Duo-Mac.dmg');
     assert.equal(macDmg.sha256, 'a'.repeat(64));
 
     assert.equal(selectReleaseAsset([assets[2]], 'win32'), null);
 
     const winExe = selectReleaseAsset(assets, 'win32');
-    assert.equal(winExe.name, 'RemoteDesk-Windows-Setup.exe');
+    assert.equal(winExe.name, 'Duo-Windows-Setup.exe');
     assert.equal(winExe.sha256, 'c'.repeat(64));
   });
 
   it('resolves macOS app bundle path safely and redirects /Volumes mounts to /Applications', () => {
     assert.equal(
-      resolveMacAppBundlePath('/Applications/RemoteDesk.app/Contents/MacOS/RemoteDesk'),
-      '/Applications/RemoteDesk.app'
+      resolveMacAppBundlePath('/Applications/Duo.app/Contents/MacOS/Duo'),
+      '/Applications/Duo.app'
     );
     assert.equal(
-      resolveMacAppBundlePath('/Volumes/RemoteDesk 1.0.8/RemoteDesk.app/Contents/MacOS/RemoteDesk'),
-      '/Applications/RemoteDesk.app'
+      resolveMacAppBundlePath('/Volumes/Duo 1.0.16/Duo.app/Contents/MacOS/Duo'),
+      '/Applications/Duo.app'
     );
     assert.equal(
       resolveMacAppBundlePath('/Users/me/project/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),

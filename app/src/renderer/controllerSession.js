@@ -378,7 +378,7 @@
             return {
               ok: false,
               error: perm?.status === 'denied' || perm?.status === 'restricted'
-                ? 'Microphone permission denied. Allow RemoteDesk in System Settings → Privacy & Security → Microphone.'
+                ? 'Microphone permission denied. Allow Duo in System Settings → Privacy & Security → Microphone.'
                 : 'Microphone permission was not granted.',
             };
           }

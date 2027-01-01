@@ -1,7 +1,7 @@
 {
-  "name": "RemoteDesk Mobile",
-  "short_name": "RemoteDesk",
-  "description": "Consent-based mobile controller for your Mac or Windows computer running RemoteDesk.",
+  "name": "Duo",
+  "short_name": "Duo",
+  "description": "Consent-based mobile controller for your Mac, Windows, or Android device running Duo.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "any",

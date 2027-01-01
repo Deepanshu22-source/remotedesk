@@ -96,7 +96,7 @@
 
   window.remoteDesk = {
     getAppInfo: async () => ({
-      name: 'RemoteDesk (Browser Preview)',
+      name: 'Duo (Browser Preview)',
       version: '1.0.0',
       platform: 'darwin',
       arch: 'arm64',

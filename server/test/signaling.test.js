@@ -31,7 +31,7 @@ function waitForEvent(socket, event, timeoutMs = 2000) {
   });
 }
 
-describe('RemoteDesk signaling server', () => {
+describe('Duo signaling server', () => {
   let srv;
   let baseUrl;
 
@@ -246,7 +246,7 @@ describe('RemoteDesk signaling server', () => {
     assert.equal(htmlRes.headers.get('referrer-policy'), 'no-referrer');
     assert.match(htmlRes.headers.get('content-security-policy') || '', /default-src 'self'/);
     const html = await htmlRes.text();
-    assert.match(html, /RemoteDesk/);
+    assert.match(html, /Duo/);
     assert.match(html, /\/socket\.io\/socket\.io\.js/);
 
     const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
@@ -271,7 +271,7 @@ describe('RemoteDesk signaling server', () => {
     const info = await infoRes.json();
     assert.ok(Array.isArray(info.lanAddresses));
     assert.equal(info.turnProvider, 'stun-only');
-    assert.match(info.downloads?.apkUrl || '', /RemoteDesk-Android\.apk/);
+    assert.match(info.downloads?.apkUrl || '', /Duo-Android\.apk/);
   });
 
   it('resolves STUN-only, Coturn HMAC-SHA1, and static TURN ICE servers', async () => {
@@ -672,15 +672,15 @@ describe('RemoteDesk signaling server', () => {
     const infoRes = await fetch(`${baseUrl}/api/info`);
     assert.equal(infoRes.status, 200);
     const info = await infoRes.json();
-    assert.match(info.downloads.winPortableUrl, /RemoteDesk-Windows-Portable\.exe$/);
-    assert.match(info.downloads.macZipUrl, /RemoteDesk-Mac\.zip$/);
+    assert.match(info.downloads.winPortableUrl, /Duo-Windows-Portable\.exe$/);
+    assert.match(info.downloads.macZipUrl, /Duo-Mac\.zip$/);
 
     for (const [route, pattern] of [
-      ['/win', /RemoteDesk-Windows-Setup\.exe|\/downloads\/win/],
-      ['/win-portable', /RemoteDesk-Windows-Portable\.exe/],
-      ['/mac', /RemoteDesk-Mac\.dmg|\/downloads\/mac/],
-      ['/mac-zip', /RemoteDesk-Mac\.zip/],
-      ['/android', /RemoteDesk-Android\.apk/],
+      ['/win', /Duo-Windows-Setup\.exe|\/downloads\/win/],
+      ['/win-portable', /Duo-Windows-Portable\.exe/],
+      ['/mac', /Duo-Mac\.dmg|\/downloads\/mac/],
+      ['/mac-zip', /Duo-Mac\.zip/],
+      ['/android', /Duo-Android\.apk/],
     ]) {
       const res = await fetch(`${baseUrl}${route}`, { redirect: 'manual' });
       assert.equal(res.status, 302, `Expected 302 for ${route}`);
@@ -693,7 +693,7 @@ describe('RemoteDesk signaling server', () => {
     const psBody = await psRes.text();
     assert.match(psBody, /Get-FileHash/);
     assert.match(psBody, /SHA256SUMS\.txt/);
-    assert.match(psBody, /RemoteDesk-Windows-Setup\.exe/);
+    assert.match(psBody, /Duo-Windows-Setup\.exe/);
     assert.match(psBody, /Unblock-File/);
 
     const shRes = await fetch(`${baseUrl}/install.sh`);
@@ -702,9 +702,9 @@ describe('RemoteDesk signaling server', () => {
     const shBody = await shRes.text();
     assert.match(shBody, /shasum -a 256/);
     assert.match(shBody, /SHA256SUMS\.txt/);
-    assert.match(shBody, /RemoteDesk-Mac\.zip/);
+    assert.match(shBody, /Duo-Mac\.zip/);
     assert.match(shBody, /codesign --verify --deep --strict/);
-    assert.match(shBody, /\/Applications\/RemoteDesk\.app/);
+    assert.match(shBody, /\/Applications\/Duo\.app/);
   });
 
   it('keeps active sessions alive across brief disconnects via session:rejoin and expires after grace window', async () => {

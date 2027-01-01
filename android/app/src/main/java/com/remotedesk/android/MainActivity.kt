@@ -192,7 +192,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#202124"))
         }
         val title = TextView(this).apply {
-            text = "RemoteDesk"
+            text = "Duo"
             textSize = 19f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#e8eaed"))
@@ -587,7 +587,7 @@ class MainActivity : AppCompatActivity() {
             accBadge.text = "View Only"
             accBadge.setTextColor(Color.parseColor("#8ab4f8"))
             accBadge.background = roundedBg("#203048", "#8ab4f8", 14)
-            accHint.text = "Turn on 'RemoteDesk Touch Control' in Accessibility for full control. On Android 13–15, tap App Info → ⋮ → Allow restricted settings first."
+            accHint.text = "Turn on 'Duo Touch Control' in Accessibility for full control. On Android 13–15, tap App Info → ⋮ → Allow restricted settings first."
         }
     }
 

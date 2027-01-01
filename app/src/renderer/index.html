@@ -7,7 +7,7 @@
     http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http: https: ws: wss:; media-src 'self' blob: mediastream:;"
   />
-  <title>RemoteDesk</title>
+  <title>Duo</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -18,7 +18,7 @@
         <div class="brand-mark" aria-hidden="true">
           <img id="brandIconImg" src="../../assets/icon.png" alt="" class="brand-icon-img" width="32" height="32" />
         </div>
-        <span class="brand-name">RemoteDesk</span>
+        <span class="brand-name">Duo</span>
       </div>
 
       <div class="topbar-actions">
@@ -32,7 +32,7 @@
     <!-- Non-intrusive In-App Auto-Update Strip -->
     <div id="updateBanner" class="update-banner hidden" role="status" aria-live="polite">
       <div class="update-banner-left">
-        <span id="updateBannerText">A new version of RemoteDesk is available.</span>
+        <span id="updateBannerText">A new version of Duo is available.</span>
         <div id="updateProgressWrap" class="update-progress-wrap hidden">
           <div id="updateProgressFill" class="update-progress-fill"></div>
         </div>
@@ -245,7 +245,7 @@
               <div class="setting-stack">
                 <label class="toggle-row">
                   <input id="chkLaunchAtLogin" type="checkbox" />
-                  <span>Launch RemoteDesk at OS login</span>
+                  <span>Launch Duo at OS login</span>
                 </label>
                 <label class="toggle-row">
                   <input id="chkAutoStartHosting" type="checkbox" />
@@ -359,7 +359,7 @@
               <div class="card-top">
                 <div>
                   <h2>App updates</h2>
-                  <p id="lblCurrentVersion" class="card-desc">RemoteDesk</p>
+                  <p id="lblCurrentVersion" class="card-desc">Duo</p>
                 </div>
                 <button id="btnCheckUpdates" type="button" class="btn btn-tonal btn-sm">Check for Updates</button>
               </div>
@@ -513,7 +513,7 @@
         <button id="btnCloseQrModal" type="button" class="btn btn-text btn-sm">Close</button>
       </div>
       <div class="qr-modal-body">
-        <img id="mobileQrImg" class="mobile-qr-img hidden" alt="QR code to open RemoteDesk Mobile" />
+        <img id="mobileQrImg" class="mobile-qr-img hidden" alt="QR code to open Duo Mobile" />
         <div id="mobileUrlText" class="mobile-url-text">http://localhost:4000/</div>
         <p class="card-desc">Scan on the same Wi-Fi, then enter your PIN or unattended password. The PIN is never embedded in the QR code.</p>
         <button id="btnCopyMobileUrl" type="button" class="btn btn-tonal btn-sm">Copy URL</button>
@@ -549,12 +549,12 @@
         <button id="btnCloseMacPermModal" type="button" class="btn btn-text btn-sm">Close</button>
       </div>
       <p class="modal-body">
-        After an update on macOS, System Settings can hold the previous version's signature even when the switch looks <strong>ON</strong>. Click <strong>1. Re-Authorize &amp; Open System Settings</strong> to refresh RemoteDesk's entry for this version, turn <strong>RemoteDesk</strong> ON, then click <strong>2. Restart RemoteDesk</strong>.
+        After an update on macOS, System Settings can hold the previous version's signature even when the switch looks <strong>ON</strong>. Click <strong>1. Re-Authorize &amp; Open System Settings</strong> to refresh Duo's entry for this version, turn <strong>Duo</strong> ON, then click <strong>2. Restart Duo</strong>.
       </p>
       <p id="macPermModalHint" class="warning-inline hidden"></p>
       <div class="modal-actions modal-actions-stack">
         <button id="btnModalResetScreen" type="button" class="btn btn-primary">1. Re-Authorize &amp; Open System Settings</button>
-        <button id="btnModalRestartApp" type="button" class="btn btn-tonal">2. Restart RemoteDesk</button>
+        <button id="btnModalRestartApp" type="button" class="btn btn-tonal">2. Restart Duo</button>
         <button id="btnModalRecheckHost" type="button" class="btn btn-tonal">Check Again &amp; Generate Code</button>
         <button id="btnModalForceHost" type="button" class="btn btn-text">Generate Code Anyway</button>
       </div>

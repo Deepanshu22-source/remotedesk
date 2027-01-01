@@ -88,13 +88,16 @@ function selectReleaseAsset(assets, platform = process.platform, repo = DEFAULT_
   let chosen = null;
   if (platform === 'darwin') {
     chosen =
+      trusted.find((a) => a.name.toLowerCase() === 'duo-mac.zip') ||
       trusted.find((a) => a.name.toLowerCase() === 'remotedesk-mac.zip') ||
       trusted.find((a) => /-mac\.zip$/i.test(a.name)) ||
+      trusted.find((a) => a.name.toLowerCase() === 'duo-mac.dmg') ||
       trusted.find((a) => a.name.toLowerCase() === 'remotedesk-mac.dmg') ||
       trusted.find((a) => /\.dmg$/i.test(a.name)) ||
       null;
   } else if (platform === 'win32') {
     chosen =
+      trusted.find((a) => a.name.toLowerCase() === 'duo-windows-setup.exe') ||
       trusted.find((a) => a.name.toLowerCase() === 'remotedesk-windows-setup.exe') ||
       trusted.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name)) ||
       null;
@@ -116,7 +119,7 @@ function resolveMacAppBundlePath(execPath = process.execPath) {
   if (!match) return null;
   const bundlePath = match[1];
   if (bundlePath.startsWith('/Volumes/')) {
-    return '/Applications/RemoteDesk.app';
+    return '/Applications/Duo.app';
   }
   return bundlePath;
 }
@@ -186,7 +189,7 @@ class AutoUpdater {
       const res = await this.fetchFn(this.apiUrl, {
         headers: {
           Accept: 'application/vnd.github+json',
-          'User-Agent': `RemoteDesk-Updater/${this.currentVersion}`,
+          'User-Agent': `Duo-Updater/${this.currentVersion}`,
         },
         signal: AbortSignal.timeout(12_000),
       });
@@ -271,7 +274,7 @@ class AutoUpdater {
     let writeStream = null;
     try {
       const res = await this.fetchFn(this.state.assetUrl, {
-        headers: { 'User-Agent': `RemoteDesk-Updater/${this.currentVersion}` },
+        headers: { 'User-Agent': `Duo-Updater/${this.currentVersion}` },
         redirect: 'follow',
       });
       if (!res.ok) {
@@ -351,7 +354,7 @@ class AutoUpdater {
   async downloadAndInstall() {
     if (this.busy) return { ok: false, error: 'Update already in progress.' };
     if (!this.isPackaged) {
-      return { ok: false, error: 'Auto-install only runs in the packaged RemoteDesk app.' };
+      return { ok: false, error: 'Auto-install only runs in the packaged Duo app.' };
     }
 
     this.busy = true;
@@ -380,7 +383,7 @@ class AutoUpdater {
   async _installMac(filePath, tempDir) {
     const targetApp = resolveMacAppBundlePath(this.execPath);
     if (!targetApp) {
-      throw new Error('Could not determine installed RemoteDesk.app path.');
+      throw new Error('Could not determine installed Duo.app path.');
     }
 
     const extractDir = path.join(tempDir, 'extracted');
@@ -410,7 +413,7 @@ class AutoUpdater {
     const extractedEntries = fs.readdirSync(extractDir);
     const appFolder = extractedEntries.find((e) => e.endsWith('.app'));
     if (!appFolder) {
-      throw new Error('Extracted update did not contain RemoteDesk.app.');
+      throw new Error('Extracted update did not contain Duo.app.');
     }
     const stagedApp = path.join(extractDir, appFolder);
 

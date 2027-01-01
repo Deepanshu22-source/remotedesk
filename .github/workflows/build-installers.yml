@@ -1,4 +1,4 @@
-name: Build RemoteDesk Installers
+name: Build Duo Installers
 
 on:
   workflow_dispatch:
@@ -46,13 +46,13 @@ jobs:
         include:
           - os: macos-latest
             script: dist:mac
-            artifact_name: RemoteDesk-macOS-dmg
+            artifact_name: Duo-macOS-dmg
             artifact_path: |
               app/dist/*.dmg
               app/dist/*.zip
           - os: windows-latest
             script: dist:win
-            artifact_name: RemoteDesk-Windows-exe
+            artifact_name: Duo-Windows-exe
             artifact_path: app/dist/*.exe
     runs-on: ${{ matrix.os }}
     steps:
@@ -159,7 +159,7 @@ jobs:
               -alias remotedesk \
               -keypass "$GEN_PASS" \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=RemoteDesk, OU=App, O=RemoteDesk, L=NA, ST=NA, C=US"
+              -dname "CN=Duo, OU=App, O=Duo, L=NA, ST=NA, C=US"
             echo "ANDROID_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
             echo "ANDROID_KEYSTORE_PASSWORD=$GEN_PASS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=remotedesk" >> "$GITHUB_ENV"
@@ -178,7 +178,7 @@ jobs:
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RemoteDesk-Android-apk
+          name: Duo-Android-apk
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
@@ -196,22 +196,22 @@ jobs:
       - name: Prepare stable release asset names
         run: |
           mkdir -p release-assets
-          DMG_FILE="$(find artifacts/RemoteDesk-macOS-dmg -name '*.dmg' | head -n 1)"
-          ZIP_FILE="$(find artifacts/RemoteDesk-macOS-dmg -name '*.zip' | head -n 1)"
-          EXE_FILE="$(find artifacts/RemoteDesk-Windows-exe -name 'RemoteDesk-Setup-*.exe' | head -n 1)"
-          PORTABLE_FILE="$(find artifacts/RemoteDesk-Windows-exe -name 'RemoteDesk-Portable-*.exe' | head -n 1)"
-          APK_FILE="$(find artifacts/RemoteDesk-Android-apk -name '*.apk' | head -n 1)"
+          DMG_FILE="$(find artifacts/Duo-macOS-dmg -name '*.dmg' | head -n 1)"
+          ZIP_FILE="$(find artifacts/Duo-macOS-dmg -name '*.zip' | head -n 1)"
+          EXE_FILE="$(find artifacts/Duo-Windows-exe -name 'Duo-Setup-*.exe' | head -n 1)"
+          PORTABLE_FILE="$(find artifacts/Duo-Windows-exe -name 'Duo-Portable-*.exe' | head -n 1)"
+          APK_FILE="$(find artifacts/Duo-Android-apk -name '*.apk' | head -n 1)"
           test -n "$DMG_FILE"
           test -n "$ZIP_FILE"
           test -n "$EXE_FILE"
           test -n "$PORTABLE_FILE"
           test -n "$APK_FILE"
-          cp "$DMG_FILE" release-assets/RemoteDesk-Mac.dmg
-          cp "$ZIP_FILE" release-assets/RemoteDesk-Mac.zip
-          cp "$EXE_FILE" release-assets/RemoteDesk-Windows-Setup.exe
-          cp "$PORTABLE_FILE" release-assets/RemoteDesk-Windows-Portable.exe
-          cp "$APK_FILE" release-assets/RemoteDesk-Android.apk
-          (cd release-assets && sha256sum RemoteDesk-Mac.dmg RemoteDesk-Mac.zip RemoteDesk-Windows-Setup.exe RemoteDesk-Windows-Portable.exe RemoteDesk-Android.apk > SHA256SUMS.txt)
+          cp "$DMG_FILE" release-assets/Duo-Mac.dmg
+          cp "$ZIP_FILE" release-assets/Duo-Mac.zip
+          cp "$EXE_FILE" release-assets/Duo-Windows-Setup.exe
+          cp "$PORTABLE_FILE" release-assets/Duo-Windows-Portable.exe
+          cp "$APK_FILE" release-assets/Duo-Android.apk
+          (cd release-assets && sha256sum Duo-Mac.dmg Duo-Mac.zip Duo-Windows-Setup.exe Duo-Windows-Portable.exe Duo-Android.apk > SHA256SUMS.txt)
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
       - name: Publish GitHub Release

@@ -253,7 +253,7 @@ class ScreenHostService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "RemoteDesk Screen Sharing",
+                "Duo Screen Sharing",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "Visible notification while your phone screen is being shared."
@@ -277,7 +277,7 @@ class ScreenHostService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
-            .setContentTitle("RemoteDesk")
+            .setContentTitle("Duo")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -576,7 +576,7 @@ class ScreenHostService : Service() {
                 if (text.isNotEmpty()) {
                     mainHandler.post {
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("RemoteDesk", text))
+                        cm.setPrimaryClip(ClipData.newPlainText("Duo", text))
                     }
                 }
             }
