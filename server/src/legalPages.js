@@ -251,21 +251,20 @@ function registerLegalRoutes(app, env = process.env) {
 
   app.get('/refund', (_req, res) => {
     const html = renderPolicyLayout({
-      title: 'Refund & Cancellation Policy',
+      title: 'No-Refund & Cancellation Policy',
       activePath: '/refund',
       supportEmail,
       bodyHtml: `
-        <h1>Refund &amp; Cancellation Policy</h1>
+        <h1>No-Refund &amp; Cancellation Policy</h1>
         <p>Effective Date: January 1, 2027</p>
-        <h2>1. Free Testing Before Purchase</h2>
-        <p>Duo includes a free tier (screen sharing plus 5-minute test remote control sessions) so every customer can verify compatibility on their Mac, Windows PC, or Android device before purchasing Duo Pro.</p>
-        <h2>2. Cancellation</h2>
-        <p>Duo Pro 30-day (₹199) and 365-day (₹1,000) passes are fixed-duration prepaid passes — they do not auto-debit your bank account without your action, and you will never be charged surprise renewal fees.</p>
-        <h2>3. Refund Eligibility &amp; Timeline</h2>
-        <ul>
-          <li>If you experience a duplicate charge or a technical issue preventing license activation that our support team cannot resolve, you may request a full refund within <strong>7 days</strong> of purchase by emailing <a style="color:#8ab4f8" href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a> with your Order ID.</li>
-          <li>Approved refunds are processed back to the original payment method (UPI / Card / NetBanking) via Cashfree Payments within <strong>5–7 business days</strong>.</li>
-        </ul>
+        <h2>1. Test Free Before You Buy</h2>
+        <p>Duo provides a free tier (unlimited screen sharing to receive help plus 5-minute test remote control sessions) so you can verify compatibility on your Mac, Windows PC, or Android device before purchasing Duo Pro.</p>
+        <h2>2. Strict No-Refund Policy (All Sales Are Final)</h2>
+        <p>Because Duo Pro (₹199 / 30 days and ₹1,000 / 365 days) is a digital software license that is issued and unlocked immediately upon payment confirmation, <strong>all sales are final and strictly non-refundable</strong>. No full or partial refunds are provided once an order is completed and a Duo Pro License Key has been generated.</p>
+        <h2>3. No Auto-Renewal or Surprise Charges</h2>
+        <p>Duo Pro passes are fixed-duration prepaid passes (30 days or 365 days). Your UPI account or card will <strong>never</strong> be auto-debited when your pass expires — you only pay when you manually choose to purchase a new pass.</p>
+        <h2>4. Failed / Unsettled Bank Debits</h2>
+        <p>If an amount is debited from your bank/UPI app during a failed network transaction where no order was confirmed, the payment gateway / bank automatically reverses the unsettled amount to your source account as per standard RBI/NPCI settlement timelines. For any billing support queries, contact <a style="color:#8ab4f8" href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a>.</p>
       `,
     });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
