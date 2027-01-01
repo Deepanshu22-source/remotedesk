@@ -4,7 +4,34 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Sunny sky backdrop -->
     <path
-        android:fillColor="#1a73e8"
+        android:fillColor="#29B6F6"
         android:pathData="M0,0h108v108h-108z" />
+    <!-- Upper sky deeper cyan band -->
+    <path
+        android:fillColor="#039BE5"
+        android:pathData="M0,0h108v44Q54,54 0,40z" />
+    <!-- Warm golden sun glow in top-right (matching master icon) -->
+    <path
+        android:fillColor="#FFE082"
+        android:fillAlpha="0.45"
+        android:pathData="M84,22m-18,0a18,18 0,1 1,36 0a18,18 0,1 1,-36 0" />
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M84,22m-11,0a11,11 0,1 1,22 0a11,11 0,1 1,-22 0" />
+    <!-- Steep brown earth hill cross-section -->
+    <path
+        android:fillColor="#795548"
+        android:pathData="M0,84Q36,78 68,55Q90,39 108,35L108,108L0,108z" />
+    <path
+        android:fillColor="#5D4037"
+        android:pathData="M0,94Q42,88 76,65Q94,53 108,49L108,108L0,108z" />
+    <!-- Vibrant green grass crest -->
+    <path
+        android:fillColor="#43A047"
+        android:pathData="M0,80Q36,74 68,51Q90,35 108,31L108,41Q90,45 68,61Q36,84 0,90z" />
+    <path
+        android:fillColor="#66BB6A"
+        android:pathData="M0,78Q36,72 68,49Q90,33 108,29L108,35Q90,39 68,55Q36,78 0,84z" />
 </vector>

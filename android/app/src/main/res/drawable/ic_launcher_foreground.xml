@@ -4,16 +4,60 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:pathData="M31,33h46c2.2,0 4,1.8 4,4v26c0,2.2 -1.8,4 -4,4H31c-2.2,0 -4,-1.8 -4,-4V37c0,-2.2 1.8,-4 4,-4z"
-        android:strokeWidth="5"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineJoin="round"
-        android:fillColor="#00000000" />
-    <path
-        android:pathData="M54,67v9M41,76h26"
-        android:strokeWidth="5"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
+    <!-- Red off-road hill-climber jeep tilted upward climbing the slope -->
+    <group
+        android:pivotX="54"
+        android:pivotY="56"
+        android:rotation="-27">
+        <!-- Exhaust puffs -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.82"
+            android:pathData="M24,57m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.6"
+            android:pathData="M18.5,55.5m-2.2,0a2.2,2.2 0,1 1,4.4 0a2.2,2.2 0,1 1,-4.4 0" />
+        <!-- Roll cage & windshield -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#263238"
+            android:strokeWidth="2.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M40,48L44,37L58,37L63,48" />
+        <!-- Jeep body -->
+        <path
+            android:fillColor="#E53935"
+            android:pathData="M31,48h43c2.5,0 4.5,2 4.5,4.5v6.5c0,1.7 -1.3,3 -3,3H31c-2.2,0 -4,-1.8 -4,-4v-6c0,-2.2 1.8,-4 4,-4z" />
+        <!-- Red hood highlightstripe -->
+        <path
+            android:fillColor="#FF7043"
+            android:pathData="M32,49.5h40c1.4,0 2.5,1.1 2.5,2.5v1.5H30v-1.5c0,-1.4 1.1,-2.5 2,-2.5z" />
+        <!-- Headlight -->
+        <path
+            android:fillColor="#FFF59D"
+            android:pathData="M76,50.5h2.8v4.2H76z" />
+        <!-- Suspension struts -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#CFD8DC"
+            android:strokeWidth="2.4"
+            android:strokeLineCap="round"
+            android:pathData="M38,60v5M67,60v5" />
+        <!-- Rear chunky off-road tire + silver hub -->
+        <path
+            android:fillColor="#212121"
+            android:pathData="M38,66m-8.2,0a8.2,8.2 0,1 1,16.4 0a8.2,8.2 0,1 1,-16.4 0" />
+        <path
+            android:fillColor="#ECEFF1"
+            android:pathData="M38,66m-3.8,0a3.8,3.8 0,1 1,7.6 0a3.8,3.8 0,1 1,-7.6 0" />
+        <!-- Front chunky off-road tire + silver hub -->
+        <path
+            android:fillColor="#212121"
+            android:pathData="M67,66m-8.2,0a8.2,8.2 0,1 1,16.4 0a8.2,8.2 0,1 1,-16.4 0" />
+        <path
+            android:fillColor="#ECEFF1"
+            android:pathData="M67,66m-3.8,0a3.8,3.8 0,1 1,7.6 0a3.8,3.8 0,1 1,-7.6 0" />
+    </group>
 </vector>

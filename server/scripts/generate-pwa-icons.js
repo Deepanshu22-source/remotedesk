@@ -5,6 +5,32 @@ const zlib = require('node:zlib');
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 fs.mkdirSync(PUBLIC_DIR, { recursive: true });
 
+const ICON_192 = path.join(PUBLIC_DIR, 'icon-192.png');
+const ICON_512 = path.join(PUBLIC_DIR, 'icon-512.png');
+
+function isValidPngOfSize(filePath, expectedSize) {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const buf = fs.readFileSync(filePath);
+    if (buf.length < 1024) return false;
+    const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+    for (let i = 0; i < 8; i++) {
+      if (buf[i] !== sig[i]) return false;
+    }
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    return w === expectedSize && h === expectedSize;
+  } catch {
+    return false;
+  }
+}
+
+// Keep committed studio Hill Climb PWA icons intact during Docker/Render builds.
+if (isValidPngOfSize(ICON_192, 192) && isValidPngOfSize(ICON_512, 512)) {
+  console.log('Verified committed Hill Climb PWA icons in', PUBLIC_DIR);
+  process.exit(0);
+}
+
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
   let c = n;
@@ -87,68 +113,39 @@ function blend(bg, fg, alpha) {
     bg[0] * (1 - a) + fg[0] * a,
     bg[1] * (1 - a) + fg[1] * a,
     bg[2] * (1 - a) + fg[2] * a,
-    Math.min(255, bg[3] + fg[3] * a * (1 - bg[3] / 255)),
+    255,
   ];
 }
 
-function pwaIconPixel(x, y, w, h) {
-  const nx = x / w;
-  const ny = y / h;
+function pwaHillClimbFallbackPixel(x, y, w, h) {
+  const nx = (x + 0.5) / w;
+  const ny = (y + 0.5) / h;
   const aa = 1 / w;
 
-  // Full-bleed dark-blue-to-teal background suitable for maskable Android icons.
-  const t = Math.max(0, Math.min(1, nx * 0.55 + ny * 0.65));
-  let col = [14 + t * 28, 28 + t * 52, 58 + t * 118, 255];
-
-  const sheen = Math.max(0, 1 - ny * 2.1) * 0.16;
-  col = blend(col, [180, 220, 255, 255], sheen);
-
-  const dMon = sdRoundedRect(nx, ny, 0.5, 0.45, 0.27, 0.19, 0.036);
-  const monAlpha = 1 - smoothstep(-aa, aa, dMon);
-  if (monAlpha > 0) {
-    col = blend(col, [238, 245, 255, 255], monAlpha);
+  let col = [22 + ny * 46, 158 + ny * 48, 240 + ny * 12, 255];
+  const sunDist = Math.hypot(nx - 0.82, ny - 0.18);
+  if (sunDist < 0.22) {
+    col = blend(col, [255, 224, 112, 255], (1 - sunDist / 0.22) * 0.8);
   }
+  const hillY = 0.82 - 0.42 * nx - 0.03 * Math.sin(nx * 10);
+  if (ny > hillY + 0.055) col = [118, 76, 46, 255];
+  else if (ny > hillY) col = [92, 188, 62, 255];
 
-  const dScreen = sdRoundedRect(nx, ny, 0.5, 0.45, 0.23, 0.15, 0.018);
-  const screenAlpha = 1 - smoothstep(-aa, aa, dScreen);
-  if (screenAlpha > 0) {
-    const sGrad = Math.max(0, Math.min(1, (ny - 0.30) / 0.30));
-    col = blend(col, [16 + sGrad * 18, 30 + sGrad * 44, 58 + sGrad * 78, 255], screenAlpha);
-
-    const dCard = sdRoundedRect(nx, ny, 0.455, 0.445, 0.12, 0.082, 0.014);
-    const cardAlpha = 1 - smoothstep(-aa, aa, dCard);
-    if (cardAlpha > 0) {
-      col = blend(col, [56, 189, 248, 255], cardAlpha * 0.34);
-    }
-
-    const dotDist = Math.hypot(nx - 0.62, ny - 0.50);
-    const dotAlpha = 1 - smoothstep(0.035 - aa, 0.035 + aa, dotDist);
-    if (dotAlpha > 0) {
-      col = blend(col, [52, 211, 153, 255], dotAlpha);
-    }
-    const ringDist = Math.abs(dotDist - 0.064);
-    const ringAlpha = 1 - smoothstep(0.008 - aa, 0.008 + aa, ringDist);
-    if (ringAlpha > 0) {
-      col = blend(col, [110, 231, 183, 255], ringAlpha * 0.65);
-    }
+  const cx = nx - 0.49;
+  const cy = ny - 0.54;
+  const ang = 0.46;
+  const rx = cx * Math.cos(ang) - cy * Math.sin(ang);
+  const ry = cx * Math.sin(ang) + cy * Math.cos(ang);
+  const dBody = sdRoundedRect(rx, ry, 0, -0.02, 0.17, 0.055, 0.02);
+  if (dBody < aa) col = blend(col, [229, 53, 44, 255], 1 - smoothstep(-aa, aa, dBody));
+  for (const wx of [-0.11, 0.11]) {
+    const wd = Math.hypot(rx - wx, ry - 0.055);
+    if (wd < 0.062 + aa) col = blend(col, [33, 33, 33, 255], 1 - smoothstep(0.062 - aa, 0.062 + aa, wd));
+    if (wd < 0.028 + aa) col = blend(col, [226, 232, 240, 255], 1 - smoothstep(0.028 - aa, 0.028 + aa, wd));
   }
-
-  const dNeck = sdRoundedRect(nx, ny, 0.5, 0.68, 0.045, 0.045, 0.008);
-  const neckAlpha = 1 - smoothstep(-aa, aa, dNeck);
-  if (neckAlpha > 0) {
-    col = blend(col, [214, 228, 248, 255], neckAlpha);
-  }
-
-  const dBase = sdRoundedRect(nx, ny, 0.5, 0.73, 0.138, 0.022, 0.016);
-  const baseAlpha = 1 - smoothstep(-aa, aa, dBase);
-  if (baseAlpha > 0) {
-    col = blend(col, [238, 245, 255, 255], baseAlpha);
-  }
-
-  col[3] = 255;
   return col;
 }
 
-writePng(path.join(PUBLIC_DIR, 'icon-192.png'), 192, 192, pwaIconPixel);
-writePng(path.join(PUBLIC_DIR, 'icon-512.png'), 512, 512, pwaIconPixel);
-console.log('Generated PWA icons in', PUBLIC_DIR);
+writePng(ICON_192, 192, 192, pwaHillClimbFallbackPixel);
+writePng(ICON_512, 512, 512, pwaHillClimbFallbackPixel);
+console.log('Generated fallback Hill Climb PWA icons in', PUBLIC_DIR);

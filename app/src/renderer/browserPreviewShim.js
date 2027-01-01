@@ -232,6 +232,10 @@
   };
 
   function injectMobileSwitchLink() {
+    const brandImg = document.getElementById('brandIconImg');
+    if (brandImg) {
+      brandImg.src = '/icon-192.png';
+    }
     const actions = document.querySelector('.topbar-actions');
     if (!actions || document.getElementById('previewMobileLink')) return;
     const link = document.createElement('a');
