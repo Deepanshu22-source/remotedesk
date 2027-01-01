@@ -66,6 +66,7 @@ class RoomManager {
       Boolean(payload.unattendedEnabled) && isValidUnattendedPassword(payload.unattendedPassword);
     const unattendedPassword = unattendedEnabled ? payload.unattendedPassword : null;
     const unattendedAllowControl = payload.unattendedAllowControl !== false;
+    const isPro = Boolean(payload.hostIsPro);
 
     this.hosts.set(deviceId, {
       deviceId,
@@ -73,6 +74,7 @@ class RoomManager {
       hostSocketId: socketId,
       hostName,
       platform,
+      isPro,
       unattendedEnabled,
       unattendedPassword,
       unattendedAllowControl,
@@ -89,6 +91,10 @@ class RoomManager {
     if (!deviceId) return { ok: false, error: 'Host not registered' };
     const host = this.hosts.get(deviceId);
     if (!host) return { ok: false, error: 'Host room not found' };
+
+    if (payload.hostIsPro !== undefined) {
+      host.isPro = Boolean(payload.hostIsPro);
+    }
 
     const enabled = Boolean(payload.enabled);
     if (enabled) {
@@ -122,7 +128,9 @@ class RoomManager {
     return this.hosts.get(deviceId)?.hostSocketId === socketId;
   }
 
-  requestConnect(controllerSocketId, clientIp, payload = {}) {
+  requestConnect(controllerSocketId, clientIp, payload = {}, opts = {}) {
+    const controllerIsPro = Boolean(opts.controllerIsPro);
+    const enforceProUnattended = Boolean(opts.enforceProUnattended);
     const deviceId = normalizeDeviceId(payload.deviceId || '');
     const secret =
       typeof payload.secret === 'string'
@@ -213,8 +221,16 @@ class RoomManager {
     }
 
     this.rateLimiter.reset(clientIp, deviceId);
+    const isProSession = Boolean(controllerIsPro || host.isPro);
 
     if (unattendedMatch) {
+      if (enforceProUnattended && !isProSession) {
+        return {
+          ok: false,
+          code: 'PRO_REQUIRED',
+          error: 'Duo Pro subscription is required for unattended remote access (₹199/mo or ₹1,000/yr).',
+        };
+      }
       const sessionId = crypto.randomUUID();
       const session = {
         sessionId,
@@ -225,6 +241,7 @@ class RoomManager {
         paused: false,
         hostPlatform: host.platform,
         autoApproved: true,
+        isPro: isProSession,
         hostRejoinToken: crypto.randomBytes(24).toString('hex'),
         controllerRejoinToken: crypto.randomBytes(24).toString('hex'),
         disconnectedRoles: new Set(),
@@ -262,6 +279,7 @@ class RoomManager {
       hostSocketId: host.hostSocketId,
       controllerSocketId,
       controllerName,
+      isProSession,
       createdAt: Date.now(),
     };
     this.pendingRequests.set(requestId, request);
@@ -306,6 +324,7 @@ class RoomManager {
       paused: false,
       hostPlatform: host.platform,
       autoApproved: false,
+      isPro: Boolean(request.isProSession || host.isPro),
       hostRejoinToken: crypto.randomBytes(24).toString('hex'),
       controllerRejoinToken: crypto.randomBytes(24).toString('hex'),
       disconnectedRoles: new Set(),

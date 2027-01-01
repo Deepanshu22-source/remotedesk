@@ -23,6 +23,7 @@
       </div>
       <div class="header-right">
         <a id="desktopPreviewLink" href="/desktop/" class="text-link hidden">Desktop UI →</a>
+        <button id="btnMobilePlanBadge" type="button" class="plan-pill free">Free · Upgrade</button>
         <span id="serverPill" class="pill offline">
           <span class="dot"></span>
           <span id="serverPillText">Connecting…</span>
@@ -173,20 +174,89 @@
         </div>
       </div>
       <details id="macGatekeeperTip" class="mac-open-tip">
-        <summary>Mac shows '"Duo.app" Not Opened' or "unverified"?</summary>
+        <summary>Mac shows "Move to Trash / Cancel", "damaged", or "Not Opened"?</summary>
         <div class="mac-tip-body">
-          <p><strong>1. Without Terminal:</strong> Click <strong>Done</strong> (not <em>Move to Trash</em>) → open <strong>System Settings → Privacy &amp; Security</strong> → scroll down and click <strong>Open Anyway</strong>.</p>
-          <p><strong>2. Or via Terminal</strong> (after dragging <strong>Duo</strong> into <strong>Applications</strong>):</p>
+          <p><strong>1. Quick fix (recommended):</strong> Click <strong>Cancel</strong> (not <em>Move to Trash</em>), drag <strong>Duo</strong> into <strong>Applications</strong>, then paste this once in <strong>Terminal</strong> (<code>Cmd + Space</code> → <code>Terminal</code>):</p>
           <div class="cmd-copy-row">
             <code id="macFixCmd">xattr -cr /Applications/Duo.app &amp;&amp; open -a Duo</code>
             <button id="btnCopyMacFix" type="button" class="chip-btn">Copy</button>
           </div>
+          <p style="margin-top:8px;"><strong>2. Or without downloading .dmg:</strong> Paste the 1-line <code>curl ... | bash</code> command above in Terminal to auto-verify &amp; open Duo directly.</p>
         </div>
       </details>
     </section>
 
     <p class="install-hint">Tip: Use Chrome menu <strong>⋮ → Add to Home screen</strong> for fullscreen app mode.</p>
+    <p class="install-hint" style="margin-top:4px;">
+      <a href="/pricing" class="text-link">Pricing</a> ·
+      <a href="/terms" class="text-link">Terms</a> ·
+      <a href="/privacy" class="text-link">Privacy</a> ·
+      <a href="/refund" class="text-link">Refund Policy</a>
+    </p>
   </main>
+
+  <!-- Duo Pro Subscription Modal (Web / Mobile PWA) -->
+  <div id="mobileSubModal" class="sub-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mobSubTitle">
+    <div class="sub-modal-card">
+      <div class="sub-modal-top">
+        <div class="brand">
+          <img src="/icon-192.png" alt="" class="brand-icon" width="26" height="26" />
+          <strong id="mobSubTitle">Upgrade to Duo Pro</strong>
+        </div>
+        <button id="btnMobSubClose" type="button" class="btn-text-sm">Close</button>
+      </div>
+
+      <p id="mobSubReason" class="sub-reason-banner hidden"></p>
+      <p id="mobSubStatus" class="sub-status-msg hidden"></p>
+
+      <div id="mobSubActiveBox" class="sub-active-box hidden">
+        <strong id="mobSubActivePlan" style="color:#81c995;">Duo Pro Active</strong>
+        <p id="mobSubActiveExp" class="card-sub"></p>
+        <div id="mobSubActiveKey" class="sub-key-code"></div>
+        <div class="grid-2" style="margin-top:8px;">
+          <button id="btnMobCopyKey" type="button" class="btn btn-tonal btn-sm">Copy Key</button>
+          <button id="btnMobClearKey" type="button" class="btn btn-tonal btn-sm">Remove Key</button>
+        </div>
+      </div>
+
+      <div id="mobSubUpgradeBox">
+        <div class="sub-plan-grid">
+          <button id="btnMobPlanMonthly" type="button" class="sub-plan-btn" data-plan="monthly">
+            <span class="sub-tag">30-Day Pass</span>
+            <div class="sub-name">Monthly</div>
+            <div class="sub-price">₹199 <span>/ mo</span></div>
+          </button>
+          <button id="btnMobPlanYearly" type="button" class="sub-plan-btn selected" data-plan="yearly">
+            <span class="sub-tag save">Save 58%</span>
+            <div class="sub-name">Yearly</div>
+            <div class="sub-price">₹1,000 <span>/ yr</span></div>
+          </button>
+        </div>
+
+        <ul class="sub-perks">
+          <li>Unlimited remote session duration (removes 5-min limit)</li>
+          <li>Unattended remote access, file transfer &amp; two-way voice</li>
+          <li>One License Key for Mac, Windows, Android &amp; Web</li>
+        </ul>
+
+        <button id="btnMobSubscribeNow" type="button" class="btn btn-primary btn-block">
+          Subscribe with UPI / Card — ₹1,000 / year
+        </button>
+
+        <form id="mobActivateForm" class="sub-activate-form">
+          <label for="mobLicenseInput">Already paid? Paste License Key or Order ID:</label>
+          <div class="pw-row">
+            <input id="mobLicenseInput" type="text" placeholder="DUO1.... or duo_..." autocomplete="off" />
+            <button type="submit" class="btn btn-tonal btn-sm">Activate</button>
+          </div>
+        </form>
+      </div>
+
+      <button id="btnMobContinueFree" type="button" class="btn-text-sm" style="width:100%;margin-top:10px;text-align:center;">
+        Continue with Free Plan (5-Min Test Sessions)
+      </button>
+    </div>
+  </div>
 
   <!-- Edge-to-Edge Full-Screen Remote Stage -->
   <section id="remoteStage" class="remote-stage hidden" aria-label="Remote desktop session">

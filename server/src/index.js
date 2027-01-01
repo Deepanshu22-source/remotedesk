@@ -6,6 +6,8 @@ const express = require('express');
 const { Server } = require('socket.io');
 const { RoomManager } = require('./rooms');
 const { getTurnProviderName, resolveIceServers } = require('./ice');
+const { BillingManager } = require('./billing');
+const { registerLegalRoutes } = require('./legalPages');
 
 function getLanAddresses() {
   const interfaces = os.networkInterfaces();
@@ -72,7 +74,7 @@ function createSignalingServer(options = {}) {
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' ws: wss: http: https:; worker-src 'self'; manifest-src 'self'; frame-ancestors 'self'"
+      "default-src 'self'; script-src 'self' https://sdk.cashfree.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.cashfree.com; media-src 'self' blob: mediastream:; connect-src 'self' ws: wss: http: https:; frame-src 'self' https://*.cashfree.com; form-action 'self' https://*.cashfree.com; worker-src 'self'; manifest-src 'self'; frame-ancestors 'self'"
     );
     next();
   });
@@ -88,11 +90,40 @@ function createSignalingServer(options = {}) {
   });
 
   const rooms = new RoomManager(options.rateLimiter);
+  const billingEnv = options.billingEnv || process.env;
+  const billing =
+    options.billing ||
+    new BillingManager({
+      env: billingEnv,
+      fetchImpl: options.billingFetch,
+      storePath: options.billingStorePath,
+    });
+  const enforceProUnattended =
+    options.enforceProUnattended !== undefined
+      ? Boolean(options.enforceProUnattended)
+      : Boolean(
+          billingEnv.NODE_ENV === 'production' ||
+          billingEnv.ENFORCE_PRO_BILLING === 'true' ||
+          billing.isGatewayConfigured()
+        );
+  const freeSessionLimitMs =
+    options.freeSessionLimitMs !== undefined
+      ? Number(options.freeSessionLimitMs)
+      : Number(billingEnv.FREE_SESSION_LIMIT_MS) || 5 * 60 * 1000;
   const ipSocketCounts = new Map();
   const maxSocketsPerIp = Number(options.maxSocketsPerIp || process.env.MAX_SOCKETS_PER_IP) || 30;
   const sessionGraceMs = Number(options.sessionGraceMs ?? process.env.SESSION_GRACE_MS) || 25_000;
   const graceTimers = new Map();
+  const sessionLimitTimers = new Map();
+  const clearSessionLimitTimer = (sessionId) => {
+    const timer = sessionLimitTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      sessionLimitTimers.delete(sessionId);
+    }
+  };
   const clearSessionGraceTimers = (sessionId) => {
+    clearSessionLimitTimer(sessionId);
     for (const role of ['host', 'controller']) {
       const key = `${sessionId}:${role}`;
       const timer = graceTimers.get(key);
@@ -101,6 +132,25 @@ function createSignalingServer(options = {}) {
         graceTimers.delete(key);
       }
     }
+  };
+  const scheduleFreeSessionTimer = (session) => {
+    clearSessionLimitTimer(session.sessionId);
+    if (session.isPro || !freeSessionLimitMs || freeSessionLimitMs <= 0) return;
+    const timer = setTimeout(() => {
+      sessionLimitTimers.delete(session.sessionId);
+      const live = rooms.sessions.get(session.sessionId);
+      if (!live) return;
+      rooms._destroySession(live.sessionId, live.controllerSocketId);
+      const payload = {
+        sessionId: live.sessionId,
+        code: 'FREE_LIMIT_REACHED',
+        reason: 'Free 5-minute test session ended. Upgrade to Duo Pro for unlimited sessions.',
+      };
+      io.to(live.hostSocketId).emit('session:ended', payload);
+      io.to(live.controllerSocketId).emit('session:ended', payload);
+    }, freeSessionLimitMs);
+    timer.unref?.();
+    sessionLimitTimers.set(session.sessionId, timer);
   };
   const pruneTimer = setInterval(() => {
     const { expiredRequests } = rooms.pruneStale();
@@ -119,6 +169,10 @@ function createSignalingServer(options = {}) {
       clearTimeout(timer);
     }
     graceTimers.clear();
+    for (const timer of sessionLimitTimers.values()) {
+      clearTimeout(timer);
+    }
+    sessionLimitTimers.clear();
   });
 
   app.get('/health', (_req, res) => {
@@ -300,6 +354,7 @@ function createSignalingServer(options = {}) {
       lanAddresses: getLanAddresses(),
       turnProvider: getTurnProviderName(options.iceEnv || process.env),
       desktopPreview: hasDesktopPreview,
+      billing: billing.getPublicConfig(),
       downloads: {
         macUrl: hasLocalDmg ? '/downloads/mac' : defaultMacDownloadUrl,
         macZipUrl: defaultMacZipDownloadUrl,
@@ -309,6 +364,104 @@ function createSignalingServer(options = {}) {
         releasesUrl: repoReleasesUrl,
       },
     });
+  });
+
+  const billingJsonParser = express.json({
+    limit: '256kb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString('utf8');
+    },
+  });
+
+  const resolvePublicBaseUrl = (req) => {
+    const rawFwdHost = req.headers['x-forwarded-host'];
+    const fwdHost =
+      typeof rawFwdHost === 'string' && rawFwdHost.trim()
+        ? rawFwdHost.split(',')[0].trim()
+        : '';
+    const hostHeader = fwdHost || req.get('host') || 'localhost:4000';
+    const rawFwdProto = req.headers['x-forwarded-proto'];
+    const fwdProto = typeof rawFwdProto === 'string' ? rawFwdProto.split(',')[0].trim() : '';
+    const protocol = fwdProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
+    return `${protocol}://${hostHeader}`;
+  };
+
+  registerLegalRoutes(app, billingEnv);
+
+  app.get('/checkout', (_req, res) => {
+    res.sendFile(path.join(__dirname, '..', 'public', 'checkout.html'));
+  });
+
+  app.get('/api/billing/plans', (_req, res) => {
+    res.json(billing.getPublicConfig());
+  });
+
+  app.post('/api/billing/create-order', billingJsonParser, async (req, res) => {
+    const result = await billing.createCheckoutOrder({
+      planId: req.body?.planId,
+      customerName: req.body?.customerName,
+      customerEmail: req.body?.customerEmail,
+      customerPhone: req.body?.customerPhone,
+      deviceId: req.body?.deviceId,
+      checkoutSessionId: req.body?.checkoutSessionId,
+      returnBaseUrl: resolvePublicBaseUrl(req),
+    });
+    res.status(result.ok ? 200 : result.code === 'GATEWAY_NOT_CONFIGURED' ? 503 : 400).json(result);
+  });
+
+  app.get('/api/billing/order/:orderId', async (req, res) => {
+    const result = await billing.verifyOrderAndIssueLicense(req.params.orderId);
+    if (result.ok && result.checkoutSessionId) {
+      io.to(`billing:${result.checkoutSessionId}`).emit('billing:activated', result);
+    }
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/billing/verify-license', billingJsonParser, async (req, res) => {
+    const rawInput = String(req.body?.licenseKey || req.body?.orderId || '').trim();
+    if (/^duo_[a-z0-9_-]{6,80}$/i.test(rawInput)) {
+      const orderRes = await billing.verifyOrderAndIssueLicense(rawInput);
+      if (!orderRes.ok) {
+        res.status(400).json({ ok: false, valid: false, tier: 'free', error: orderRes.error });
+        return;
+      }
+      res.json({
+        ok: true,
+        valid: true,
+        tier: 'pro',
+        licenseKey: orderRes.licenseKey,
+        planId: orderRes.planId,
+        planName: orderRes.planName,
+        expiresAt: orderRes.expiresAt,
+        daysRemaining: orderRes.daysRemaining,
+        emailMasked: orderRes.emailMasked,
+      });
+      return;
+    }
+    const verified = billing.verifyLicenseKey(rawInput);
+    res.json({
+      ok: verified.valid,
+      ...verified,
+      licenseKey: verified.valid ? rawInput : '',
+    });
+  });
+
+  app.post('/api/billing/cashfree-webhook', billingJsonParser, async (req, res) => {
+    const signature = req.headers['x-webhook-signature'];
+    const timestamp = req.headers['x-webhook-timestamp'];
+    const rawBody = typeof req.rawBody === 'string' ? req.rawBody : '';
+    if (!billing.verifyWebhookSignature(rawBody, timestamp, signature)) {
+      res.status(401).json({ ok: false, error: 'Invalid Cashfree webhook signature' });
+      return;
+    }
+    const orderId = req.body?.data?.order?.order_id;
+    if (orderId) {
+      const issued = await billing.verifyOrderAndIssueLicense(orderId);
+      if (issued.ok && issued.checkoutSessionId) {
+        io.to(`billing:${issued.checkoutSessionId}`).emit('billing:activated', issued);
+      }
+    }
+    res.status(200).json({ ok: true });
   });
 
   app.get('/api/mobile-info', async (req, res) => {
@@ -361,8 +514,24 @@ function createSignalingServer(options = {}) {
     }
     ipSocketCounts.set(clientIp, activeForIp + 1);
 
+    socket.on('billing:watch-checkout', (payload, ack) => {
+      const cs = String(payload?.checkoutSessionId || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 64);
+      if (cs.length >= 8) {
+        socket.join(`billing:${cs}`);
+      }
+      if (typeof ack === 'function') ack({ ok: cs.length >= 8 });
+    });
+
+    socket.on('billing:verify', (payload, ack) => {
+      const verified = billing.verifyLicenseKey(payload?.licenseKey);
+      if (typeof ack === 'function') ack({ ok: verified.valid, ...verified });
+    });
+
     socket.on('host:register', (payload, ack) => {
-      const result = rooms.registerHost(socket.id, payload);
+      const hostIsPro = billing.verifyLicenseKey(payload?.licenseKey).valid;
+      const result = rooms.registerHost(socket.id, { ...(payload || {}), hostIsPro });
       if (typeof ack === 'function') ack(result);
     });
 
@@ -372,7 +541,18 @@ function createSignalingServer(options = {}) {
     });
 
     socket.on('host:update-unattended', (payload, ack) => {
-      const result = rooms.updateHostUnattended(socket.id, payload);
+      const hostIsPro = billing.verifyLicenseKey(payload?.licenseKey).valid;
+      if (enforceProUnattended && Boolean(payload?.enabled) && !hostIsPro) {
+        if (typeof ack === 'function') {
+          ack({
+            ok: false,
+            code: 'PRO_REQUIRED',
+            error: 'Duo Pro subscription is required to enable unattended remote access.',
+          });
+        }
+        return;
+      }
+      const result = rooms.updateHostUnattended(socket.id, { ...(payload || {}), hostIsPro });
       if (typeof ack === 'function') ack(result);
     });
 
@@ -403,7 +583,11 @@ function createSignalingServer(options = {}) {
     });
 
     socket.on('controller:request-connect', async (payload, ack) => {
-      const result = rooms.requestConnect(socket.id, clientIp, payload);
+      const controllerIsPro = billing.verifyLicenseKey(payload?.licenseKey).valid;
+      const result = rooms.requestConnect(socket.id, clientIp, payload, {
+        controllerIsPro,
+        enforceProUnattended,
+      });
       if (!result.ok) {
         if (typeof ack === 'function') ack(result);
         return;
@@ -418,6 +602,10 @@ function createSignalingServer(options = {}) {
           return;
         }
 
+        scheduleFreeSessionTimer(session);
+        const tier = session.isPro ? 'pro' : 'free';
+        const maxDurationMs = session.isPro ? null : freeSessionLimitMs;
+
         io.to(session.hostSocketId).emit('session:approved', {
           sessionId: session.sessionId,
           role: 'host',
@@ -425,6 +613,8 @@ function createSignalingServer(options = {}) {
           peerName: controllerName,
           hostPlatform: session.hostPlatform,
           autoApproved: true,
+          tier,
+          maxDurationMs,
           rejoinToken: session.hostRejoinToken,
           iceServers,
         });
@@ -435,6 +625,8 @@ function createSignalingServer(options = {}) {
           peerName: host.hostName || 'Host',
           hostPlatform: session.hostPlatform,
           autoApproved: true,
+          tier,
+          maxDurationMs,
           rejoinToken: session.controllerRejoinToken,
           iceServers,
         });
@@ -506,6 +698,10 @@ function createSignalingServer(options = {}) {
         return;
       }
 
+      scheduleFreeSessionTimer(session);
+      const tier = session.isPro ? 'pro' : 'free';
+      const maxDurationMs = session.isPro ? null : freeSessionLimitMs;
+
       io.to(session.hostSocketId).emit('session:approved', {
         sessionId: session.sessionId,
         role: 'host',
@@ -513,6 +709,8 @@ function createSignalingServer(options = {}) {
         peerName: request.controllerName,
         hostPlatform: session.hostPlatform,
         autoApproved: false,
+        tier,
+        maxDurationMs,
         rejoinToken: session.hostRejoinToken,
         iceServers,
       });
@@ -523,6 +721,8 @@ function createSignalingServer(options = {}) {
         peerName: rooms.hosts.get(session.deviceId)?.hostName || 'Host',
         hostPlatform: session.hostPlatform,
         autoApproved: false,
+        tier,
+        maxDurationMs,
         rejoinToken: session.controllerRejoinToken,
         iceServers,
       });
@@ -714,7 +914,7 @@ function createSignalingServer(options = {}) {
     });
   });
 
-  return { app, httpServer, io, rooms };
+  return { app, httpServer, io, rooms, billing };
 }
 
 if (require.main === module) {

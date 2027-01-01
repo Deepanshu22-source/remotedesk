@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Upgrade to Duo Pro — Secure Checkout</title>
+  <link rel="icon" type="image/png" href="/icon-192.png" />
+  <style>
+    :root {
+      --bg: #202124;
+      --surface: #292a2d;
+      --border: #3c4043;
+      --text: #e8eaed;
+      --muted: #9aa0a6;
+      --primary: #1a73e8;
+      --primary-hover: #1765cc;
+      --accent: #8ab4f8;
+      --success: #81c995;
+      --success-bg: rgba(129, 201, 149, 0.14);
+      --warning: #fdd663;
+      --warning-bg: rgba(253, 214, 99, 0.14);
+      --danger: #f28b82;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 28px 16px 48px;
+    }
+    .shell {
+      width: 100%;
+      max-width: 540px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 20px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 600;
+      font-size: 19px;
+    }
+    .brand img { border-radius: 8px; }
+    .secure-pill {
+      font-size: 12px;
+      color: var(--success);
+      background: var(--success-bg);
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-weight: 500;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+      margin-bottom: 16px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 21px;
+      font-weight: 600;
+    }
+    .sub {
+      margin: 0 0 18px;
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .plan-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 460px) {
+      .plan-grid { grid-template-columns: 1fr; }
+    }
+    .plan-option {
+      position: relative;
+      background: var(--bg);
+      border: 2px solid var(--border);
+      border-radius: 11px;
+      padding: 15px 14px;
+      cursor: pointer;
+      text-align: left;
+      color: var(--text);
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .plan-option:hover { border-color: #5f6368; }
+    .plan-option.selected {
+      border-color: var(--accent);
+      background: rgba(138, 180, 248, 0.08);
+    }
+    .plan-badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(138, 180, 248, 0.16);
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .plan-badge.save {
+      background: var(--success-bg);
+      color: var(--success);
+    }
+    .plan-title { font-size: 14px; font-weight: 600; }
+    .plan-price { font-size: 24px; font-weight: 700; margin: 4px 0 2px; }
+    .plan-price span { font-size: 12.5px; font-weight: 400; color: var(--muted); }
+    .plan-note { font-size: 12px; color: var(--muted); }
+    .perks {
+      list-style: none;
+      padding: 0;
+      margin: 0 0 18px;
+      display: grid;
+      gap: 7px;
+      font-size: 13px;
+      color: #d2d6dc;
+    }
+    .perks li::before {
+      content: "✓ ";
+      color: var(--success);
+      font-weight: 700;
+    }
+    .field { margin-bottom: 13px; }
+    .field label {
+      display: block;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .field input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      color: var(--text);
+      font-size: 14.5px;
+      outline: none;
+    }
+    .field input:focus { border-color: var(--accent); }
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 9px;
+      padding: 12px 16px;
+      font-size: 14.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.14s, opacity 0.14s;
+    }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-tonal {
+      background: rgba(138, 180, 248, 0.14);
+      color: var(--accent);
+    }
+    .alert {
+      border-radius: 9px;
+      padding: 11px 13px;
+      font-size: 13px;
+      margin-bottom: 14px;
+      line-height: 1.45;
+    }
+    .alert.warn { background: var(--warning-bg); color: var(--warning); }
+    .alert.err { background: rgba(242, 139, 130, 0.14); color: var(--danger); }
+    .alert.ok { background: var(--success-bg); color: var(--success); }
+    .hidden { display: none !important; }
+    .license-box {
+      background: var(--bg);
+      border: 1px solid var(--success);
+      border-radius: 10px;
+      padding: 14px;
+      margin: 14px 0;
+    }
+    .license-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12.5px;
+      word-break: break-all;
+      color: #fff;
+      background: #16171a;
+      padding: 10px;
+      border-radius: 7px;
+      margin: 8px 0 10px;
+      border: 1px solid var(--border);
+    }
+    .inline-row {
+      display: flex;
+      gap: 8px;
+    }
+    .inline-row input { flex: 1; }
+    .inline-row .btn { width: auto; padding: 10px 16px; }
+    .footer-links {
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+    .footer-links a {
+      color: var(--accent);
+      text-decoration: none;
+      margin: 0 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <a href="/" class="brand">
+        <img src="/icon-192.png" width="32" height="32" alt="Duo" />
+        <span>Duo Pro</span>
+      </a>
+      <span class="secure-pill">UPI · Cards · Cashfree</span>
+    </header>
+
+    <!-- Paid License Success Card -->
+    <section id="paidSuccessCard" class="card hidden">
+      <h1>Duo Pro Activated</h1>
+      <p id="paidPlanSummary" class="sub">Your Duo Pro subscription is active.</p>
+      <div class="alert ok">
+        If your Duo desktop or web app is open, it has been unlocked automatically. Save your License Key below to activate Duo Pro on any other Mac, Windows PC, Android phone, or browser.
+      </div>
+      <div class="license-box">
+        <strong style="font-size:12.5px;color:#81c995;">YOUR DUO PRO LICENSE KEY</strong>
+        <div id="issuedLicenseKey" class="license-code"></div>
+        <button id="btnCopyLicense" type="button" class="btn btn-primary">Copy License Key</button>
+      </div>
+      <p id="orderIdSummary" class="sub" style="margin-bottom:12px;"></p>
+      <a href="/" class="btn btn-tonal" style="display:block;text-align:center;text-decoration:none;">Return to Duo Web Controller</a>
+    </section>
+
+    <!-- Checkout Form Card -->
+    <section id="checkoutFormCard" class="card">
+      <h1>Upgrade to Duo Pro</h1>
+      <p class="sub">Unlock unlimited remote sessions, unattended access, file transfer, and two-way voice across all your devices.</p>
+
+      <div id="gatewayNotice" class="alert warn hidden"></div>
+      <div id="checkoutAlert" class="alert err hidden"></div>
+
+      <div class="plan-grid" role="radiogroup" aria-label="Choose a Duo Pro plan">
+        <button type="button" id="optMonthly" class="plan-option" data-plan="monthly">
+          <span class="plan-badge">30-Day Pass</span>
+          <div class="plan-title">Monthly</div>
+          <div class="plan-price">₹199 <span>/ month</span></div>
+          <div class="plan-note">One-time 30-day pass · No auto-debit</div>
+        </button>
+
+        <button type="button" id="optYearly" class="plan-option selected" data-plan="yearly">
+          <span class="plan-badge save">Save 58%</span>
+          <div class="plan-title">Yearly</div>
+          <div class="plan-price">₹1,000 <span>/ year</span></div>
+          <div class="plan-note">Just ₹83/month · Full 365 days</div>
+        </button>
+      </div>
+
+      <ul class="perks">
+        <li>Unlimited remote control duration (removes 5-minute free limit)</li>
+        <li>Unattended remote access to your own Mac &amp; Windows computers</li>
+        <li>High-speed file transfer &amp; crystal-clear two-way voice</li>
+        <li>One License Key works on Mac, Windows, Android &amp; Web</li>
+      </ul>
+
+      <form id="payForm" autocomplete="on">
+        <div class="field">
+          <label for="custName">Your Name</label>
+          <input id="custName" type="text" placeholder="Rahul Sharma" maxlength="80" required />
+        </div>
+        <div class="field">
+          <label for="custEmail">Email Address (for receipt &amp; license recovery)</label>
+          <input id="custEmail" type="email" placeholder="you@example.com" maxlength="160" required />
+        </div>
+        <div class="field">
+          <label for="custPhone">10-Digit Mobile Number (required for UPI)</label>
+          <input id="custPhone" type="tel" inputmode="numeric" placeholder="9876543210" maxlength="14" required />
+        </div>
+        <button id="btnPayNow" type="submit" class="btn btn-primary">Pay ₹1,000 with UPI / Card</button>
+      </form>
+    </section>
+
+    <!-- Order Recovery Card -->
+    <section class="card">
+      <h2 style="margin:0 0 6px;font-size:15.5px;">Already paid? Recover your License Key</h2>
+      <p class="sub" style="margin-bottom:12px;">Enter your Cashfree Order ID (starts with <code>duo_</code>) to verify payment and retrieve your License Key.</p>
+      <form id="recoverForm" class="inline-row">
+        <div class="field" style="flex:1;margin:0;">
+          <input id="recoverOrderInput" type="text" placeholder="duo_yearly_..." autocomplete="off" required />
+        </div>
+        <button id="btnRecover" type="submit" class="btn btn-tonal">Verify</button>
+      </form>
+    </section>
+
+    <div class="footer-links">
+      <a href="/pricing">Pricing</a> ·
+      <a href="/terms">Terms</a> ·
+      <a href="/privacy">Privacy</a> ·
+      <a href="/refund">Refund Policy</a> ·
+      <a href="/">Open Duo</a>
+    </div>
+  </div>
+
+  <script src="https://sdk.cashfree.com/js/v3/cashfree.js"></script>
+  <script src="/checkout.js"></script>
+</body>
+</html>

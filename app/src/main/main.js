@@ -107,6 +107,7 @@ const DEFAULT_SETTINGS = {
   launchAtLogin: 'false',
   autoStartHosting: 'false',
   autoCheckUpdates: 'true',
+  licenseKey: '',
 };
 
 let keepAwakeBlockerId = null;
@@ -587,6 +588,18 @@ function registerIpcHandlers() {
 
   ipcMain.handle('settings:get', () => readSettings());
   ipcMain.handle('settings:save', (_event, patch) => writeSettings(patch));
+  ipcMain.handle('billing:open-external', async (_event, rawUrl) => {
+    try {
+      const parsed = new URL(String(rawUrl || ''));
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { ok: false, error: 'Blocked non-HTTP checkout URL' };
+      }
+      await shell.openExternal(parsed.toString());
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Invalid checkout URL' };
+    }
+  });
 
   ipcMain.handle('permissions:status', () => getPermissionStatus());
   ipcMain.handle('permissions:open', (_event, kind) => openPermissionSettings(kind));

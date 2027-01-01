@@ -29,10 +29,11 @@
   }
 
   class ControllerSession {
-    constructor({ socket, getIceServers, getLocalPlatform, videoEl, viewportEl, onEvent }) {
+    constructor({ socket, getIceServers, getLocalPlatform, getLicenseKey, videoEl, viewportEl, onEvent }) {
       this.socket = socket;
       this.getIceServers = getIceServers;
       this.getLocalPlatform = getLocalPlatform || (() => 'unknown');
+      this.getLicenseKey = getLicenseKey || (() => '');
       this.videoEl = videoEl;
       this.viewportEl = viewportEl;
       this.onEvent = onEvent;
@@ -270,7 +271,10 @@
       this.socket.on('session:ended', (data) => {
         if (!this.sessionId || (data?.sessionId && data.sessionId !== this.sessionId)) return;
         this._cleanup();
-        this.onEvent('session-ended', { reason: data?.reason || 'Host disconnected' });
+        this.onEvent('session-ended', {
+          reason: data?.reason || 'Host disconnected',
+          code: data?.code || '',
+        });
       });
     }
 
@@ -586,13 +590,21 @@
       const ack = await new Promise((resolve) => {
         this.socket.emit(
           'controller:request-connect',
-          { deviceId, secret: authSecret, pin: authSecret, controllerName },
+          {
+            deviceId,
+            secret: authSecret,
+            pin: authSecret,
+            controllerName,
+            licenseKey: this.getLicenseKey(),
+          },
           resolve
         );
       });
 
       if (!ack?.ok) {
-        throw new Error(ack?.error || 'Connection request failed');
+        const err = new Error(ack?.error || 'Connection request failed');
+        err.code = ack?.code || '';
+        throw err;
       }
       if (ack.status === 'approved') {
         this.awaitingApproval = false;

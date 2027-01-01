@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('remoteDesk', {
   getMobileInfo: (params) => ipcRenderer.invoke('app:mobile-info', params),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
+  openExternalUrl: (url) => ipcRenderer.invoke('billing:open-external', url),
   getPermissions: () => ipcRenderer.invoke('permissions:status'),
   openPermissionSettings: (kind) => ipcRenderer.invoke('permissions:open', kind),
   promptScreenPermission: () => ipcRenderer.invoke('permissions:prompt-screen'),

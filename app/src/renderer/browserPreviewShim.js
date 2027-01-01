@@ -27,6 +27,7 @@
       launchAtLogin: 'false',
       autoStartHosting: 'false',
       autoCheckUpdates: 'true',
+      licenseKey: '',
     };
   }
 
@@ -121,6 +122,18 @@
     },
     getSettings: async () => readSettings(),
     saveSettings: async (patch) => saveSettings(patch),
+    openExternalUrl: async (url) => {
+      try {
+        const parsed = new URL(String(url || ''), window.location.origin);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+          return { ok: true };
+        }
+      } catch {
+        // ignore
+      }
+      return { ok: false };
+    },
     getPermissions: async () => ({
       platform: 'darwin',
       screen: 'granted',

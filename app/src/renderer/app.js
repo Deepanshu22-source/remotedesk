@@ -17,6 +17,201 @@
   let didAutoStartHosting = false;
   let updateDismissedVersion = '';
   let currentUpdaterState = null;
+  let selectedSubPlan = 'yearly';
+  let activeCheckoutSessionId = '';
+  let didShowStartupSubPopup = false;
+  let subscriptionState = {
+    isPro: false,
+    planId: '',
+    planName: 'Free Starter',
+    expiresAt: 0,
+    daysRemaining: 0,
+    licenseKey: '',
+  };
+
+  function parseLicensePreview(rawKey) {
+    if (typeof rawKey !== 'string' || !rawKey.startsWith('DUO1.')) return null;
+    const parts = rawKey.trim().split('.');
+    if (parts.length !== 3) return null;
+    try {
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+      const payload = JSON.parse(atob(b64 + pad));
+      const expMs = Number(payload?.exp) * 1000;
+      if (!Number.isFinite(expMs) || expMs <= Date.now()) return null;
+      const planId = payload.p === 'yearly' ? 'yearly' : 'monthly';
+      return {
+        isPro: true,
+        planId,
+        planName: planId === 'yearly' ? 'Duo Pro Yearly' : 'Duo Pro Monthly',
+        expiresAt: expMs,
+        daysRemaining: Math.max(1, Math.ceil((expMs - Date.now()) / 86400000)),
+        licenseKey: rawKey.trim(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function renderSubscriptionUI() {
+    const pill = $('btnPlanBadge');
+    if (pill) {
+      if (subscriptionState.isPro) {
+        pill.className = 'plan-pill pro';
+        pill.textContent = `PRO · ${subscriptionState.daysRemaining}d`;
+      } else {
+        pill.className = 'plan-pill free';
+        pill.textContent = 'Free · Upgrade';
+      }
+    }
+
+    const sTitle = $('lblSettingsPlanTitle');
+    const sDesc = $('lblSettingsPlanDesc');
+    const sBtn = $('btnSettingsOpenSubModal');
+    if (sTitle && sDesc && sBtn) {
+      if (subscriptionState.isPro) {
+        const expText = subscriptionState.expiresAt
+          ? new Date(subscriptionState.expiresAt).toLocaleDateString()
+          : '';
+        sTitle.textContent = `${subscriptionState.planName} (Active)`;
+        sDesc.textContent = `Valid through ${expText} (${subscriptionState.daysRemaining} days remaining). Unlimited sessions, unattended access, file transfer & voice unlocked.`;
+        sBtn.textContent = 'Manage License';
+        sBtn.className = 'btn btn-tonal btn-sm';
+      } else {
+        sTitle.textContent = 'Duo Free Plan';
+        sDesc.textContent = 'Includes screen sharing and 5-minute test control sessions. Upgrade for unlimited sessions, unattended access, file transfer & voice.';
+        sBtn.textContent = 'Upgrade to Pro';
+        sBtn.className = 'btn btn-primary btn-sm';
+      }
+    }
+
+    $('subActivePanel')?.classList.toggle('hidden', !subscriptionState.isPro);
+    $('subUpgradePanel')?.classList.toggle('hidden', subscriptionState.isPro);
+    if (subscriptionState.isPro) {
+      if ($('subModalTitle')) $('subModalTitle').textContent = 'Duo Pro Subscription';
+      if ($('subActivePlanName')) $('subActivePlanName').textContent = subscriptionState.planName;
+      if ($('subActiveExpiry')) {
+        const expStr = subscriptionState.expiresAt
+          ? new Date(subscriptionState.expiresAt).toLocaleDateString()
+          : '';
+        $('subActiveExpiry').textContent = `Active until ${expStr} (${subscriptionState.daysRemaining} days remaining). Copy your License Key below to unlock Duo Pro on your other devices.`;
+      }
+      if ($('subActiveKeyPreview')) {
+        $('subActiveKeyPreview').textContent = subscriptionState.licenseKey;
+      }
+      if ($('btnContinueFree')) $('btnContinueFree').textContent = 'Done';
+    } else {
+      if ($('subModalTitle')) $('subModalTitle').textContent = 'Upgrade to Duo Pro';
+      if ($('btnContinueFree')) {
+        $('btnContinueFree').textContent = 'Continue with Free Plan (Share Screen + 5-Min Test)';
+      }
+    }
+
+    $('btnPlanMonthly')?.classList.toggle('selected', selectedSubPlan === 'monthly');
+    $('btnPlanYearly')?.classList.toggle('selected', selectedSubPlan === 'yearly');
+    const subBtn = $('btnSubscribeNow');
+    if (subBtn) {
+      subBtn.textContent =
+        selectedSubPlan === 'monthly'
+          ? 'Subscribe with UPI / Card — ₹199 / month'
+          : 'Subscribe with UPI / Card — ₹1,000 / year';
+    }
+  }
+
+  function setSubModalStatus(text, kind = '') {
+    const el = $('subModalStatus');
+    if (!el) return;
+    if (!text) {
+      el.textContent = '';
+      el.classList.add('hidden');
+      return;
+    }
+    el.className = `sub-status-note${kind ? ` ${kind}` : ''}`;
+    el.textContent = text;
+    el.classList.remove('hidden');
+  }
+
+  function openSubscriptionModal(reasonText = '') {
+    const modal = $('subscriptionModal');
+    if (!modal) return;
+    const reasonEl = $('subModalReason');
+    if (reasonEl) {
+      if (reasonText) {
+        reasonEl.textContent = reasonText;
+        reasonEl.classList.remove('hidden');
+      } else {
+        reasonEl.textContent = '';
+        reasonEl.classList.add('hidden');
+      }
+    }
+    setSubModalStatus('');
+    renderSubscriptionUI();
+    modal.classList.remove('hidden');
+  }
+
+  async function applyVerifiedLicense(data, rawInput = '') {
+    const key = String(data?.licenseKey || rawInput || '').trim();
+    if (!data?.valid && !data?.ok) return false;
+    subscriptionState = {
+      isPro: true,
+      planId: data.planId || 'yearly',
+      planName: data.planName || 'Duo Pro',
+      expiresAt: Number(data.expiresAt) || 0,
+      daysRemaining: Number(data.daysRemaining) || 30,
+      licenseKey: key,
+    };
+    settings = await window.remoteDesk.saveSettings({ licenseKey: key });
+    renderSubscriptionUI();
+    if (hostSession?.getState().isHosting && socket?.connected) {
+      hostSession.updateUnattended({
+        enabled: $('chkUnattendedEnabled').checked,
+        password: $('inputUnattendedPassword').value,
+      }).catch(() => {});
+    }
+    return true;
+  }
+
+  async function verifySavedLicenseWithServer() {
+    const key = String(settings?.licenseKey || '').trim();
+    if (!key) {
+      subscriptionState = {
+        isPro: false,
+        planId: '',
+        planName: 'Free Starter',
+        expiresAt: 0,
+        daysRemaining: 0,
+        licenseKey: '',
+      };
+      renderSubscriptionUI();
+      return false;
+    }
+    const baseUrl = String(settings?.signalingUrl || '').replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(baseUrl)) return subscriptionState.isPro;
+    try {
+      const res = await fetch(`${baseUrl}/api/billing/verify-license`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey: key }),
+      });
+      const data = await res.json();
+      if (data?.valid) {
+        await applyVerifiedLicense(data, key);
+        return true;
+      }
+      subscriptionState = {
+        isPro: false,
+        planId: '',
+        planName: 'Free Starter',
+        expiresAt: 0,
+        daysRemaining: 0,
+        licenseKey: '',
+      };
+      renderSubscriptionUI();
+      return false;
+    } catch {
+      return subscriptionState.isPro;
+    }
+  }
 
   function shortcutLabel(kind) {
     const isMac = appInfo?.platform === 'darwin';
@@ -609,6 +804,10 @@
       clearTimeout(wakingTimer);
       setServerStatus(true, 'Online');
       refreshTurnRelayStatus(url);
+      if (activeCheckoutSessionId) {
+        socket.emit('billing:watch-checkout', { checkoutSessionId: activeCheckoutSessionId });
+      }
+      verifySavedLicenseWithServer().catch(() => {});
       if (!appInfo?.isSmoke && !didAutoStartHosting && settings?.autoStartHosting === 'true' && !hostSession?.getState().isHosting) {
         didAutoStartHosting = true;
         hostSession.startHosting(settings.deviceId).then(async (st) => {
@@ -663,6 +862,14 @@
       const el = $('turnRelayStatusHint');
       if (el) el.textContent = 'Relay status: Offline';
     });
+    socket.on('billing:activated', async (data) => {
+      if (data?.licenseKey) {
+        await applyVerifiedLicense({ ...data, valid: true }, data.licenseKey);
+        $('subModalReason')?.classList.add('hidden');
+        setSubModalStatus('Payment verified! Duo Pro is now unlocked on this computer.', 'ok');
+        addLog(`Activated ${data.planName || 'Duo Pro'} subscription.`);
+      }
+    });
     socket.on('connect_error', () => {
       const stillWaking = Date.now() - connectStartedAt < 45_000;
       setServerStatus(false, stillWaking ? 'Waking server…' : 'Unreachable');
@@ -702,6 +909,86 @@
   }
 
   function bindUI() {
+    // Subscription Modal & Plan Badge
+    $('btnPlanBadge')?.addEventListener('click', () => openSubscriptionModal());
+    $('btnSettingsOpenSubModal')?.addEventListener('click', () => openSubscriptionModal());
+    $('btnDismissSubTop')?.addEventListener('click', () => $('subscriptionModal')?.classList.add('hidden'));
+    $('btnContinueFree')?.addEventListener('click', () => $('subscriptionModal')?.classList.add('hidden'));
+    $('btnPlanMonthly')?.addEventListener('click', () => {
+      selectedSubPlan = 'monthly';
+      renderSubscriptionUI();
+    });
+    $('btnPlanYearly')?.addEventListener('click', () => {
+      selectedSubPlan = 'yearly';
+      renderSubscriptionUI();
+    });
+    $('btnSubscribeNow')?.addEventListener('click', async () => {
+      const baseUrl = String(settings?.signalingUrl || '').replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(baseUrl)) {
+        setSubModalStatus('Configure a valid Signaling Server URL in Settings first.', 'err');
+        return;
+      }
+      const randBytes = new Uint8Array(12);
+      crypto.getRandomValues(randBytes);
+      activeCheckoutSessionId =
+        'cs_' + Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      if (socket?.connected) {
+        socket.emit('billing:watch-checkout', { checkoutSessionId: activeCheckoutSessionId });
+      }
+      const knownDeviceId = hostSession?.getState().deviceId || settings?.deviceId || '';
+      const checkoutUrl = `${baseUrl}/checkout?plan=${encodeURIComponent(selectedSubPlan)}&cs=${encodeURIComponent(activeCheckoutSessionId)}&deviceId=${encodeURIComponent(knownDeviceId)}`;
+      await window.remoteDesk.openExternalUrl(checkoutUrl);
+      setSubModalStatus(
+        'Opened Cashfree checkout in your browser. Duo will unlock automatically once payment completes (or paste your License Key / Order ID below).',
+        ''
+      );
+    });
+    $('subActivateForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const raw = $('inputSubLicense')?.value.trim() || '';
+      if (!raw) return;
+      const baseUrl = String(settings?.signalingUrl || '').replace(/\/+$/, '');
+      setSubModalStatus('Verifying license…');
+      try {
+        const res = await fetch(`${baseUrl}/api/billing/verify-license`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ licenseKey: raw }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.valid) {
+          setSubModalStatus(data?.error || data?.reason || 'Invalid or expired License Key.', 'err');
+          return;
+        }
+        await applyVerifiedLicense(data, data.licenseKey || raw);
+        if ($('inputSubLicense')) $('inputSubLicense').value = '';
+        $('subModalReason')?.classList.add('hidden');
+        setSubModalStatus(`${data.planName || 'Duo Pro'} activated!`, 'ok');
+        addLog(`Activated ${data.planName || 'Duo Pro'}.`);
+      } catch (err) {
+        setSubModalStatus(`Could not verify license: ${err.message}`, 'err');
+      }
+    });
+    $('btnCopyActiveLicense')?.addEventListener('click', () => {
+      if (subscriptionState.licenseKey) {
+        navigator.clipboard.writeText(subscriptionState.licenseKey).catch(() => {});
+        setSubModalStatus('Copied License Key to clipboard.', 'ok');
+      }
+    });
+    $('btnClearActiveLicense')?.addEventListener('click', async () => {
+      settings = await window.remoteDesk.saveSettings({ licenseKey: '' });
+      subscriptionState = {
+        isPro: false,
+        planId: '',
+        planName: 'Free Starter',
+        expiresAt: 0,
+        daysRemaining: 0,
+        licenseKey: '',
+      };
+      renderSubscriptionUI();
+      setSubModalStatus('Removed License Key from this device.');
+    });
+
     // Left navigation rail
     $('navAccess').addEventListener('click', () => switchView('access'));
     $('navSupport').addEventListener('click', () => switchView('support'));
@@ -931,6 +1218,11 @@
     $('btnSaveUnattended').addEventListener('click', async () => {
       const enabled = $('chkUnattendedEnabled').checked;
       const password = $('inputUnattendedPassword').value;
+      if (enabled && !subscriptionState.isPro) {
+        $('chkUnattendedEnabled').checked = false;
+        openSubscriptionModal('Unattended remote access is a Duo Pro feature (₹199/month or ₹1,000/year).');
+        return;
+      }
       if (enabled && password.length < 8) {
         $('unattendedHint').textContent = 'Password must be at least 8 characters.';
         return;
@@ -1012,13 +1304,17 @@
 
     $('connectForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const deviceId = $('inputTargetId').value.trim();
+      const secret = $('inputTargetPin').value.trim();
+      if (secret && !/^\d{6}$/.test(secret) && !subscriptionState.isPro) {
+        openSubscriptionModal('Connecting with an unattended password requires Duo Pro (6-digit one-time PIN support sessions include a 5-minute free test).');
+        return;
+      }
       const msg = $('controllerStatusMessage');
       msg.className = 'status-message pending';
       msg.textContent = 'Sending request…';
       msg.classList.remove('hidden');
       try {
-        const deviceId = $('inputTargetId').value.trim();
-        const secret = $('inputTargetPin').value.trim();
         await controllerSession.requestConnect({
           deviceId,
           secret,
@@ -1029,6 +1325,9 @@
       } catch (err) {
         msg.className = 'status-message error';
         msg.textContent = err.message;
+        if (err?.code === 'PRO_REQUIRED') {
+          openSubscriptionModal(err.message);
+        }
       }
       updateControllerUI();
     });
@@ -1075,6 +1374,10 @@
     $('btnToggleAudio').addEventListener('click', () => controllerSession.toggleAudioMute());
     $('btnStageFabSpeaker')?.addEventListener('click', () => controllerSession.toggleAudioMute());
     const handleControllerMicToggle = async () => {
+      if (!controllerSession.getState().micEnabled && !subscriptionState.isPro) {
+        openSubscriptionModal('Two-way voice microphone is a Duo Pro feature (₹199/month or ₹1,000/year).');
+        return;
+      }
       const res = await controllerSession.toggleMic();
       if (!res?.ok && res?.error) {
         addLog(res.error);
@@ -1095,7 +1398,13 @@
       if (txt) await window.remoteDesk.writeLocalClipboard(txt);
     });
 
-    $('btnSendFile').addEventListener('click', () => $('controllerFileInput').click());
+    $('btnSendFile').addEventListener('click', () => {
+      if (!subscriptionState.isPro) {
+        openSubscriptionModal('File transfer is a Duo Pro feature (₹199/month or ₹1,000/year).');
+        return;
+      }
+      $('controllerFileInput').click();
+    });
     $('controllerFileInput').addEventListener('change', (e) => {
       if (e.target.files?.length) controllerSession.sendFiles(e.target.files);
       e.target.value = '';
@@ -1116,6 +1425,10 @@
       vp.classList.remove('drop-active');
       if (controllerSession.getState().sessionActive && e.dataTransfer?.files?.length) {
         e.preventDefault();
+        if (!subscriptionState.isPro) {
+          openSubscriptionModal('File transfer is a Duo Pro feature (₹199/month or ₹1,000/year).');
+          return;
+        }
         $('remoteStage').classList.add('drawer-open');
         controllerSession.sendFiles(e.dataTransfer.files);
       }
@@ -1311,6 +1624,7 @@
       getAllowDataSync: () => $('chkAllowDataSync').checked,
       getAllowResolutionResize: () => $('chkAllowResize').checked,
       getSignalingUrl: () => settings?.signalingUrl || '',
+      getLicenseKey: () => subscriptionState.licenseKey || settings?.licenseKey || '',
       onLog: addLog,
       onEvent: (eventName, payload) => {
         if (eventName === 'incoming-request') {
@@ -1357,6 +1671,7 @@
       socket: null,
       getIceServers,
       getLocalPlatform: () => appInfo?.platform || 'unknown',
+      getLicenseKey: () => subscriptionState.licenseKey || settings?.licenseKey || '',
       videoEl: $('remoteVideo'),
       viewportEl: $('videoViewport'),
       onEvent: (eventName, payload) => {
@@ -1370,6 +1685,9 @@
           msg.textContent = `Session ended: ${payload.reason}`;
           msg.classList.remove('hidden');
           $('stageStats').textContent = '— FPS · — ms';
+          if (payload?.code === 'FREE_LIMIT_REACHED' && !subscriptionState.isPro) {
+            openSubscriptionModal(payload.reason);
+          }
         } else if (eventName === 'stats') {
           const fpsText = payload.fps != null ? `${payload.fps} FPS` : '— FPS';
           const rttText = payload.rttMs != null ? `${payload.rttMs} ms` : (payload.usingFallback ? 'Relay' : '— ms');
@@ -1413,7 +1731,13 @@
       },
     });
 
+    const localPreview = parseLicensePreview(settings.licenseKey);
+    if (localPreview) {
+      subscriptionState = localPreview;
+    }
+
     bindUI();
+    renderSubscriptionUI();
     renderSavedDevices();
     updateHostUI();
     updateControllerUI();
@@ -1448,6 +1772,19 @@
     }
 
     connectSignaling(settings.signalingUrl);
+    if (!appInfo.isSmoke) {
+      verifySavedLicenseWithServer().finally(() => {
+        if (
+          !didShowStartupSubPopup &&
+          !subscriptionState.isPro &&
+          $('approvalModal')?.classList.contains('hidden') &&
+          $('macPermModal')?.classList.contains('hidden')
+        ) {
+          didShowStartupSubPopup = true;
+          openSubscriptionModal();
+        }
+      });
+    }
     addLog(`Duo ready (${appInfo.platform} ${appInfo.arch}).`);
   }
 

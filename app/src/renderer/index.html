@@ -22,6 +22,7 @@
       </div>
 
       <div class="topbar-actions">
+        <button id="btnPlanBadge" type="button" class="plan-pill free" title="Manage Duo Pro subscription">Free · Upgrade</button>
         <span id="serverStatusPill" class="status-pill offline">
           <span class="status-dot"></span>
           <span id="serverStatusText">Offline</span>
@@ -276,6 +277,16 @@
           <!-- VIEW 3: SETTINGS -->
           <section id="viewSettings" class="page">
             <h1 class="page-title">Settings</h1>
+
+            <div class="card">
+              <div class="card-top">
+                <div>
+                  <h2 id="lblSettingsPlanTitle">Duo Free Plan</h2>
+                  <p id="lblSettingsPlanDesc" class="card-desc">Includes screen sharing and 5-minute test control sessions. Upgrade for unlimited sessions, unattended access, file transfer &amp; voice.</p>
+                </div>
+                <button id="btnSettingsOpenSubModal" type="button" class="btn btn-primary btn-sm">Upgrade to Pro</button>
+              </div>
+            </div>
 
             <div class="card">
               <h2>Host preferences</h2>
@@ -557,6 +568,86 @@
         <button id="btnModalRestartApp" type="button" class="btn btn-tonal">2. Restart Duo</button>
         <button id="btnModalRecheckHost" type="button" class="btn btn-tonal">Check Again &amp; Generate Code</button>
         <button id="btnModalForceHost" type="button" class="btn btn-text">Generate Code Anyway</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Duo Pro Subscription & License Activation -->
+  <div id="subscriptionModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="subModalTitle">
+    <div class="modal-card modal-card-sub">
+      <div class="modal-header">
+        <div class="sub-modal-brand">
+          <img src="../../assets/icon.png" alt="" width="28" height="28" class="sub-brand-img" />
+          <h3 id="subModalTitle">Upgrade to Duo Pro</h3>
+        </div>
+        <button id="btnDismissSubTop" type="button" class="btn btn-text btn-sm">Close</button>
+      </div>
+
+      <p id="subModalReason" class="warning-inline hidden"></p>
+      <p id="subModalStatus" class="sub-status-note hidden"></p>
+
+      <!-- Shown when Duo Pro is already active -->
+      <div id="subActivePanel" class="sub-active-panel hidden">
+        <div class="sub-active-box">
+          <div class="sub-active-title">
+            <span class="badge badge-live">PRO ACTIVE</span>
+            <strong id="subActivePlanName">Duo Pro Yearly</strong>
+          </div>
+          <p id="subActiveExpiry" class="card-desc">Unlimited remote sessions, unattended access, file transfer &amp; voice unlocked.</p>
+          <div id="subActiveKeyPreview" class="sub-key-preview"></div>
+          <div class="inline-actions">
+            <button id="btnCopyActiveLicense" type="button" class="btn btn-tonal btn-sm">Copy License Key</button>
+            <button id="btnClearActiveLicense" type="button" class="btn btn-text btn-sm">Remove Key</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Shown when on Free Plan -->
+      <div id="subUpgradePanel">
+        <p class="modal-body" style="margin-bottom:12px;">
+          Choose a pass to unlock unlimited session duration, unattended remote access, file transfer, and two-way voice across all your devices.
+        </p>
+
+        <div class="sub-plan-grid" role="radiogroup" aria-label="Duo Pro plans">
+          <button id="btnPlanMonthly" type="button" class="sub-plan-card" data-plan="monthly">
+            <span class="sub-plan-tag">30-Day Pass</span>
+            <div class="sub-plan-name">Monthly</div>
+            <div class="sub-plan-price">₹199 <span>/ month</span></div>
+            <div class="sub-plan-meta">Instant UPI QR &amp; Cards</div>
+          </button>
+
+          <button id="btnPlanYearly" type="button" class="sub-plan-card selected" data-plan="yearly">
+            <span class="sub-plan-tag save">Save 58%</span>
+            <div class="sub-plan-name">Yearly</div>
+            <div class="sub-plan-price">₹1,000 <span>/ year</span></div>
+            <div class="sub-plan-meta">Just ₹83/mo · 365 Days</div>
+          </button>
+        </div>
+
+        <ul class="sub-perks-list">
+          <li><strong>Unlimited remote session time</strong> (removes 5-minute free limit)</li>
+          <li><strong>Unattended Remote Access</strong> to connect anytime without someone at the screen</li>
+          <li><strong>High-speed File Transfer &amp; Two-Way Voice</strong></li>
+          <li><strong>Cross-device License Key</strong> works on Mac, Windows, Android &amp; Web</li>
+        </ul>
+
+        <button id="btnSubscribeNow" type="button" class="btn btn-primary btn-block sub-cta-btn">
+          Subscribe with UPI / Card — ₹1,000 / year
+        </button>
+
+        <form id="subActivateForm" class="sub-activate-box">
+          <label for="inputSubLicense">Already paid? Enter License Key or Cashfree Order ID:</label>
+          <div class="sub-activate-row">
+            <input id="inputSubLicense" type="text" placeholder="DUO1.... or duo_yearly_..." autocomplete="off" />
+            <button id="btnActivateSubLicense" type="submit" class="btn btn-tonal btn-sm">Activate</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="sub-modal-footer">
+        <button id="btnContinueFree" type="button" class="btn btn-text btn-sm">
+          Continue with Free Plan (Share Screen + 5-Min Test)
+        </button>
       </div>
     </div>
   </div>

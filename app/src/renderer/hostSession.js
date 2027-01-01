@@ -72,6 +72,7 @@
       getAllowDataSync,
       getAllowResolutionResize,
       getSignalingUrl,
+      getLicenseKey,
       onEvent,
       onLog,
     }) {
@@ -86,6 +87,7 @@
       this.getAllowDataSync = getAllowDataSync || (() => true);
       this.getAllowResolutionResize = getAllowResolutionResize || (() => true);
       this.getSignalingUrl = getSignalingUrl || (() => '');
+      this.getLicenseKey = getLicenseKey || (() => '');
       this.onEvent = onEvent;
       this.onLog = onLog;
 
@@ -357,6 +359,7 @@
             unattendedEnabled: Boolean(unattended?.enabled),
             unattendedPassword: unattended?.password || '',
             unattendedAllowControl: source.kind !== 'window',
+            licenseKey: this.getLicenseKey(),
           },
           resolve
         );
@@ -456,6 +459,7 @@
             enabled: Boolean(enabled),
             password: password || '',
             allowControl: src?.kind !== 'window',
+            licenseKey: this.getLicenseKey(),
           },
           resolve
         );

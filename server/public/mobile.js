@@ -2,6 +2,7 @@
   const $ = (id) => document.getElementById(id);
   const SENTINEL = '\u200B';
   const STORAGE_KEY = 'remotedesk.mobile.prefs.v1';
+  const LICENSE_STORAGE_KEY = 'duo.pro.licenseKey.v1';
 
   const CHAR_TO_KEY_TAP = {
     '-': { code: 'Minus', shift: false },
@@ -133,6 +134,144 @@
   let fileSendQueue = [];
   let fileSending = false;
   const receivedObjectUrls = [];
+  let selectedMobPlan = 'yearly';
+  let mobCheckoutSessionId = '';
+  let didShowStartupMobPopup = false;
+  let mobSub = {
+    isPro: false,
+    planName: 'Free Plan',
+    expiresAt: 0,
+    daysRemaining: 0,
+    licenseKey: '',
+  };
+
+  function parseMobLicensePreview(rawKey) {
+    if (typeof rawKey !== 'string' || !rawKey.startsWith('DUO1.')) return null;
+    const parts = rawKey.trim().split('.');
+    if (parts.length !== 3) return null;
+    try {
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+      const payload = JSON.parse(atob(b64 + pad));
+      const expMs = Number(payload?.exp) * 1000;
+      if (!Number.isFinite(expMs) || expMs <= Date.now()) return null;
+      const isYearly = payload.p === 'yearly';
+      return {
+        isPro: true,
+        planName: isYearly ? 'Duo Pro Yearly' : 'Duo Pro Monthly',
+        expiresAt: expMs,
+        daysRemaining: Math.max(1, Math.ceil((expMs - Date.now()) / 86400000)),
+        licenseKey: rawKey.trim(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function renderMobSubUI() {
+    const pill = $('btnMobilePlanBadge');
+    if (pill) {
+      pill.className = mobSub.isPro ? 'plan-pill pro' : 'plan-pill free';
+      pill.textContent = mobSub.isPro ? `PRO · ${mobSub.daysRemaining}d` : 'Free · Upgrade';
+    }
+    $('mobSubActiveBox')?.classList.toggle('hidden', !mobSub.isPro);
+    $('mobSubUpgradeBox')?.classList.toggle('hidden', mobSub.isPro);
+    if (mobSub.isPro) {
+      if ($('mobSubTitle')) $('mobSubTitle').textContent = 'Duo Pro Subscription';
+      if ($('mobSubActivePlan')) $('mobSubActivePlan').textContent = `${mobSub.planName} (Active)`;
+      if ($('mobSubActiveExp')) {
+        const expStr = mobSub.expiresAt ? new Date(mobSub.expiresAt).toLocaleDateString() : '';
+        $('mobSubActiveExp').textContent = `Valid until ${expStr} (${mobSub.daysRemaining} days remaining).`;
+      }
+      if ($('mobSubActiveKey')) $('mobSubActiveKey').textContent = mobSub.licenseKey;
+    } else {
+      if ($('mobSubTitle')) $('mobSubTitle').textContent = 'Upgrade to Duo Pro';
+    }
+    $('btnMobPlanMonthly')?.classList.toggle('selected', selectedMobPlan === 'monthly');
+    $('btnMobPlanYearly')?.classList.toggle('selected', selectedMobPlan === 'yearly');
+    if ($('btnMobSubscribeNow')) {
+      $('btnMobSubscribeNow').textContent =
+        selectedMobPlan === 'monthly'
+          ? 'Subscribe with UPI / Card — ₹199 / month'
+          : 'Subscribe with UPI / Card — ₹1,000 / year';
+    }
+  }
+
+  function setMobSubStatus(text, kind = '') {
+    const el = $('mobSubStatus');
+    if (!el) return;
+    if (!text) {
+      el.textContent = '';
+      el.classList.add('hidden');
+      return;
+    }
+    el.className = `sub-status-msg${kind ? ` ${kind}` : ''}`;
+    el.textContent = text;
+    el.classList.remove('hidden');
+  }
+
+  function openMobSubModal(reason = '') {
+    const modal = $('mobileSubModal');
+    if (!modal) return;
+    const rEl = $('mobSubReason');
+    if (rEl) {
+      if (reason) {
+        rEl.textContent = reason;
+        rEl.classList.remove('hidden');
+      } else {
+        rEl.textContent = '';
+        rEl.classList.add('hidden');
+      }
+    }
+    setMobSubStatus('');
+    renderMobSubUI();
+    modal.classList.remove('hidden');
+  }
+
+  async function verifyStoredMobLicense() {
+    let saved = '';
+    try {
+      saved = (localStorage.getItem(LICENSE_STORAGE_KEY) || '').trim();
+    } catch {
+      saved = '';
+    }
+    if (!saved) {
+      mobSub = { isPro: false, planName: 'Free Plan', expiresAt: 0, daysRemaining: 0, licenseKey: '' };
+      renderMobSubUI();
+      return false;
+    }
+    const preview = parseMobLicensePreview(saved);
+    if (preview) {
+      mobSub = preview;
+      renderMobSubUI();
+    }
+    try {
+      const res = await fetch('/api/billing/verify-license', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey: saved }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.valid) {
+        const key = String(data.licenseKey || saved).trim();
+        mobSub = {
+          isPro: true,
+          planName: data.planName || 'Duo Pro',
+          expiresAt: Number(data.expiresAt) || 0,
+          daysRemaining: Number(data.daysRemaining) || 30,
+          licenseKey: key,
+        };
+        try { localStorage.setItem(LICENSE_STORAGE_KEY, key); } catch { /* noop */ }
+        renderMobSubUI();
+        return true;
+      }
+      mobSub = { isPro: false, planName: 'Free Plan', expiresAt: 0, daysRemaining: 0, licenseKey: '' };
+      renderMobSubUI();
+      return false;
+    } catch {
+      return mobSub.isPro;
+    }
+  }
 
   // Touch & zoom state
   let inputMode = 'trackpad'; // 'trackpad' | 'direct'
@@ -455,6 +594,11 @@
         micTrack = null;
         sendViewerAudioState();
         updateStageUI();
+        return;
+      }
+
+      if (!mobSub.isPro) {
+        openMobSubModal('Two-way voice microphone is a Duo Pro feature (₹199/month or ₹1,000/year).');
         return;
       }
 
@@ -1120,6 +1264,9 @@
       clearTimeout(wakingTimer);
       $('serverPill').className = 'pill online';
       $('serverPillText').textContent = 'Online';
+      if (mobCheckoutSessionId) {
+        socket.emit('billing:watch-checkout', { checkoutSessionId: mobCheckoutSessionId });
+      }
       if (sessionId && rejoinToken) {
         socket.emit('session:rejoin', { sessionId, role: 'controller', rejoinToken }, (ack) => {
           if (!ack?.ok && !isWebRtcConnected() && sessionId) {
@@ -1305,6 +1452,25 @@
       cleanupSession();
       setStatus(`Session ended: ${data?.reason || 'Host disconnected'}`);
       updateStageUI();
+      if (data?.code === 'FREE_LIMIT_REACHED' && !mobSub.isPro) {
+        openMobSubModal(data.reason);
+      }
+    });
+
+    socket.on('billing:activated', (data) => {
+      if (data?.licenseKey) {
+        try { localStorage.setItem(LICENSE_STORAGE_KEY, data.licenseKey); } catch { /* noop */ }
+        mobSub = {
+          isPro: true,
+          planName: data.planName || 'Duo Pro',
+          expiresAt: Number(data.expiresAt) || 0,
+          daysRemaining: Number(data.daysRemaining) || 30,
+          licenseKey: data.licenseKey,
+        };
+        $('mobSubReason')?.classList.add('hidden');
+        renderMobSubUI();
+        setMobSubStatus('Payment verified! Duo Pro is now active.', 'ok');
+      }
     });
   }
 
@@ -1695,7 +1861,78 @@
       $('fileDrawer').classList.toggle('hidden');
     });
     $('btnFileClose').addEventListener('click', () => $('fileDrawer').classList.add('hidden'));
-    $('btnMobileSendFile').addEventListener('click', () => $('mobileFileInput').click());
+    $('btnMobilePlanBadge')?.addEventListener('click', () => openMobSubModal());
+    $('btnMobSubClose')?.addEventListener('click', () => $('mobileSubModal')?.classList.add('hidden'));
+    $('btnMobContinueFree')?.addEventListener('click', () => $('mobileSubModal')?.classList.add('hidden'));
+    $('btnMobPlanMonthly')?.addEventListener('click', () => {
+      selectedMobPlan = 'monthly';
+      renderMobSubUI();
+    });
+    $('btnMobPlanYearly')?.addEventListener('click', () => {
+      selectedMobPlan = 'yearly';
+      renderMobSubUI();
+    });
+    $('btnMobSubscribeNow')?.addEventListener('click', () => {
+      const bytes = new Uint8Array(12);
+      crypto.getRandomValues(bytes);
+      mobCheckoutSessionId = 'cs_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      if (socket?.connected) {
+        socket.emit('billing:watch-checkout', { checkoutSessionId: mobCheckoutSessionId });
+      }
+      window.location.href = `/checkout?plan=${encodeURIComponent(selectedMobPlan)}&cs=${encodeURIComponent(mobCheckoutSessionId)}`;
+    });
+    $('mobActivateForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const raw = $('mobLicenseInput')?.value.trim() || '';
+      if (!raw) return;
+      setMobSubStatus('Verifying license…');
+      try {
+        const res = await fetch('/api/billing/verify-license', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ licenseKey: raw }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.valid) {
+          setMobSubStatus(data?.error || data?.reason || 'Invalid or expired License Key.', 'err');
+          return;
+        }
+        const key = String(data.licenseKey || raw).trim();
+        try { localStorage.setItem(LICENSE_STORAGE_KEY, key); } catch { /* noop */ }
+        mobSub = {
+          isPro: true,
+          planName: data.planName || 'Duo Pro',
+          expiresAt: Number(data.expiresAt) || 0,
+          daysRemaining: Number(data.daysRemaining) || 30,
+          licenseKey: key,
+        };
+        if ($('mobLicenseInput')) $('mobLicenseInput').value = '';
+        $('mobSubReason')?.classList.add('hidden');
+        renderMobSubUI();
+        setMobSubStatus(`${mobSub.planName} activated!`, 'ok');
+      } catch (err) {
+        setMobSubStatus(`Could not verify license: ${err.message}`, 'err');
+      }
+    });
+    $('btnMobCopyKey')?.addEventListener('click', async () => {
+      if (!mobSub.licenseKey) return;
+      try { await navigator.clipboard.writeText(mobSub.licenseKey); } catch { /* noop */ }
+      setMobSubStatus('Copied License Key!', 'ok');
+    });
+    $('btnMobClearKey')?.addEventListener('click', () => {
+      try { localStorage.removeItem(LICENSE_STORAGE_KEY); } catch { /* noop */ }
+      mobSub = { isPro: false, planName: 'Free Plan', expiresAt: 0, daysRemaining: 0, licenseKey: '' };
+      renderMobSubUI();
+      setMobSubStatus('Removed License Key from this browser.');
+    });
+
+    $('btnMobileSendFile').addEventListener('click', () => {
+      if (!mobSub.isPro) {
+        openMobSubModal('File transfer is a Duo Pro feature (₹199/month or ₹1,000/year).');
+        return;
+      }
+      $('mobileFileInput').click();
+    });
     $('mobileFileInput').addEventListener('change', (e) => {
       if (e.target.files?.length) enqueueBrowserFiles(e.target.files);
       e.target.value = '';
@@ -1713,6 +1950,10 @@
       stageVp.classList.remove('drop-active');
       if (sessionId && e.dataTransfer?.files?.length) {
         e.preventDefault();
+        if (!mobSub.isPro) {
+          openMobSubModal('File transfer is a Duo Pro feature (₹199/month or ₹1,000/year).');
+          return;
+        }
         $('remoteStage').classList.add('drawer-open');
         enqueueBrowserFiles(e.dataTransfer.files);
       }
@@ -1727,21 +1968,32 @@
       savePrefs();
       const deviceId = $('inputDeviceId').value.trim();
       const secret = $('inputPin').value.trim();
+      if (secret && !/^\d{6}$/.test(secret) && !mobSub.isPro) {
+        openMobSubModal('Connecting via unattended password requires Duo Pro (6-digit one-time PIN support sessions include a 5-minute free test).');
+        return;
+      }
       const controllerName = $('inputName').value.trim() || 'Remote Browser';
       setStatus('Connecting to host…', 'pending');
 
-      socket.emit('controller:request-connect', { deviceId, secret, pin: secret, controllerName }, (ack) => {
-        if (!ack?.ok) {
-          setStatus(ack?.error || 'Could not connect.', 'error');
-          awaitingApproval = false;
-        } else if (ack.status === 'approved') {
-          awaitingApproval = false;
-        } else {
-          awaitingApproval = true;
-          setStatus('Waiting for approval on the host computer…', 'pending');
+      socket.emit(
+        'controller:request-connect',
+        { deviceId, secret, pin: secret, controllerName, licenseKey: mobSub.licenseKey },
+        (ack) => {
+          if (!ack?.ok) {
+            setStatus(ack?.error || 'Could not connect.', 'error');
+            awaitingApproval = false;
+            if (ack?.code === 'PRO_REQUIRED') {
+              openMobSubModal(ack.error);
+            }
+          } else if (ack.status === 'approved') {
+            awaitingApproval = false;
+          } else {
+            awaitingApproval = true;
+            setStatus('Waiting for approval on the host computer…', 'pending');
+          }
+          updateStageUI();
         }
-        updateStageUI();
-      });
+      );
     });
 
     $('btnCancel').addEventListener('click', () => {
@@ -2103,6 +2355,13 @@
       .catch(() => {});
 
     bindUI();
+    renderMobSubUI();
+    verifyStoredMobLicense().finally(() => {
+      if (!didShowStartupMobPopup && !mobSub.isPro && !idFromUrl) {
+        didShowStartupMobPopup = true;
+        openMobSubModal();
+      }
+    });
     bindTouchGestures();
     bindSoftKeyboardBridge();
     connectSocket();

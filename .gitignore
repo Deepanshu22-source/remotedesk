@@ -2,6 +2,7 @@ node_modules/
 dist/
 out/
 app/bin/
+server/data/
 *.log
 .DS_Store
 .env
