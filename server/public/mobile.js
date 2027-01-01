@@ -3,6 +3,21 @@
   const SENTINEL = '\u200B';
   const STORAGE_KEY = 'remotedesk.mobile.prefs.v1';
   const LICENSE_STORAGE_KEY = 'duo.pro.licenseKey.v1';
+  const INSTALL_ID_STORAGE_KEY = 'duo.installId.v1';
+
+  function getMobInstallToken() {
+    try {
+      const existing = localStorage.getItem(INSTALL_ID_STORAGE_KEY);
+      if (existing && existing.length >= 16) return existing;
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      const created = 'inst_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(INSTALL_ID_STORAGE_KEY, created);
+      return created;
+    } catch {
+      return 'inst_web_fallback_000000000000';
+    }
+  }
 
   const CHAR_TO_KEY_TAP = {
     '-': { code: 'Minus', shift: false },
@@ -228,6 +243,14 @@
     modal.classList.remove('hidden');
   }
 
+  function getMobBindMeta() {
+    return {
+      installToken: getMobInstallToken(),
+      deviceName: $('inputName')?.value.trim() || 'Duo Web Browser',
+      platform: /Android/i.test(navigator.userAgent || '') ? 'android-web' : 'web',
+    };
+  }
+
   async function verifyStoredMobLicense() {
     let saved = '';
     try {
@@ -249,7 +272,7 @@
       const res = await fetch('/api/billing/verify-license', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ licenseKey: saved }),
+        body: JSON.stringify({ licenseKey: saved, ...getMobBindMeta() }),
       });
       const data = await res.json();
       if (res.ok && data?.valid) {
@@ -1457,9 +1480,18 @@
       }
     });
 
-    socket.on('billing:activated', (data) => {
+    socket.on('billing:activated', async (data) => {
       if (data?.licenseKey) {
         try { localStorage.setItem(LICENSE_STORAGE_KEY, data.licenseKey); } catch { /* noop */ }
+        try {
+          await fetch('/api/billing/verify-license', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ licenseKey: data.licenseKey, ...getMobBindMeta() }),
+          });
+        } catch {
+          // ignore
+        }
         mobSub = {
           isPro: true,
           planName: data.planName || 'Duo Pro',
@@ -1469,7 +1501,7 @@
         };
         $('mobSubReason')?.classList.add('hidden');
         renderMobSubUI();
-        setMobSubStatus('Payment verified! Duo Pro is now active.', 'ok');
+        setMobSubStatus('Payment verified! Duo Pro is now locked to this device.', 'ok');
       }
     });
   }
@@ -1890,7 +1922,7 @@
         const res = await fetch('/api/billing/verify-license', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ licenseKey: raw }),
+          body: JSON.stringify({ licenseKey: raw, ...getMobBindMeta() }),
         });
         const data = await res.json();
         if (!res.ok || !data?.valid) {
@@ -1914,16 +1946,60 @@
         setMobSubStatus(`Could not verify license: ${err.message}`, 'err');
       }
     });
+    $('mobRecoverForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = $('mobRecoverEmail')?.value.trim() || '';
+      const phone = $('mobRecoverPhone')?.value.trim() || '';
+      if (!email || !phone) return;
+      setMobSubStatus('Recovering your Duo Pro subscription…');
+      try {
+        const res = await fetch('/api/billing/recover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, phone, ...getMobBindMeta() }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok || !data?.licenseKey) {
+          setMobSubStatus(data?.error || 'Could not recover subscription.', 'err');
+          return;
+        }
+        try { localStorage.setItem(LICENSE_STORAGE_KEY, data.licenseKey); } catch { /* noop */ }
+        mobSub = {
+          isPro: true,
+          planName: data.planName || 'Duo Pro',
+          expiresAt: Number(data.expiresAt) || 0,
+          daysRemaining: Number(data.daysRemaining) || 30,
+          licenseKey: data.licenseKey,
+        };
+        $('mobSubReason')?.classList.add('hidden');
+        renderMobSubUI();
+        setMobSubStatus(`${mobSub.planName} recovered & locked to this device!`, 'ok');
+      } catch (err) {
+        setMobSubStatus(`Recovery failed: ${err.message}`, 'err');
+      }
+    });
     $('btnMobCopyKey')?.addEventListener('click', async () => {
       if (!mobSub.licenseKey) return;
       try { await navigator.clipboard.writeText(mobSub.licenseKey); } catch { /* noop */ }
       setMobSubStatus('Copied License Key!', 'ok');
     });
-    $('btnMobClearKey')?.addEventListener('click', () => {
+    $('btnMobClearKey')?.addEventListener('click', async () => {
+      const prevKey = mobSub.licenseKey;
+      if (prevKey) {
+        try {
+          await fetch('/api/billing/deactivate-device', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ licenseKey: prevKey, installToken: getMobInstallToken() }),
+          });
+        } catch {
+          // ignore
+        }
+      }
       try { localStorage.removeItem(LICENSE_STORAGE_KEY); } catch { /* noop */ }
       mobSub = { isPro: false, planName: 'Free Plan', expiresAt: 0, daysRemaining: 0, licenseKey: '' };
       renderMobSubUI();
-      setMobSubStatus('Removed License Key from this browser.');
+      setMobSubStatus('Deactivated this device. You can now activate your key on another computer.', 'ok');
     });
 
     $('btnMobileSendFile').addEventListener('click', () => {
@@ -1977,7 +2053,15 @@
 
       socket.emit(
         'controller:request-connect',
-        { deviceId, secret, pin: secret, controllerName, licenseKey: mobSub.licenseKey },
+        {
+          deviceId,
+          secret,
+          pin: secret,
+          controllerName,
+          licenseKey: mobSub.licenseKey,
+          installToken: getMobInstallToken(),
+          platform: 'web',
+        },
         (ack) => {
           if (!ack?.ok) {
             setStatus(ack?.error || 'Could not connect.', 'error');

@@ -29,11 +29,12 @@
   }
 
   class ControllerSession {
-    constructor({ socket, getIceServers, getLocalPlatform, getLicenseKey, videoEl, viewportEl, onEvent }) {
+    constructor({ socket, getIceServers, getLocalPlatform, getLicenseKey, getInstallToken, videoEl, viewportEl, onEvent }) {
       this.socket = socket;
       this.getIceServers = getIceServers;
       this.getLocalPlatform = getLocalPlatform || (() => 'unknown');
       this.getLicenseKey = getLicenseKey || (() => '');
+      this.getInstallToken = getInstallToken || (() => '');
       this.videoEl = videoEl;
       this.viewportEl = viewportEl;
       this.onEvent = onEvent;
@@ -595,7 +596,9 @@
             secret: authSecret,
             pin: authSecret,
             controllerName,
+            platform: this.getLocalPlatform(),
             licenseKey: this.getLicenseKey(),
+            installToken: this.getInstallToken(),
           },
           resolve
         );

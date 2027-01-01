@@ -104,14 +104,17 @@ class BillingManager {
   constructor(options = {}) {
     this.env = options.env || process.env;
     this.fetchImpl = options.fetchImpl || globalThis.fetch;
+    this.db = options.dbStore || null;
     this.storePath =
       options.storePath !== undefined
         ? options.storePath
         : path.join(__dirname, '..', 'data', 'subscriptions.json');
-    /** @type {Map<string, { orderId: string, planId: string, checkoutSessionId: string, deviceId: string, email: string, createdAt: number }>} */
+    /** @type {Map<string, { orderId: string, planId: string, checkoutSessionId: string, deviceId: string, email: string, phone: string, fullName: string, createdAt: number }>} */
     this.pendingOrders = new Map();
     /** @type {Map<string, { orderId: string, planId: string, licenseKey: string, expiresAt: number, issuedAt: number, emailMasked: string, checkoutSessionId: string }>} */
     this.paidOrders = new Map();
+    /** @type {Map<string, { expiresAt: number, cachedUntil: number, activeDevices: number, maxDevices: number }>} */
+    this.deviceBindingCache = new Map();
     this._loadStore();
   }
 
@@ -165,6 +168,8 @@ class BillingManager {
       configured: this.isGatewayConfigured(),
       mode: this.getMode(),
       freeSessionMinutes: 5,
+      maxDevicesPerLicense: 1,
+      database: this.db?.getPublicStatus ? this.db.getPublicStatus() : { enabled: false },
       plans: Object.values(PLANS),
     };
   }
@@ -388,11 +393,28 @@ class BillingManager {
       checkoutSessionId: safeCs,
       deviceId: String(deviceId || '').slice(0, 32),
       email,
+      phone,
+      fullName: name,
       createdAt: Date.now(),
     });
     if (this.pendingOrders.size > 2000) {
       const oldestKey = this.pendingOrders.keys().next().value;
       if (oldestKey) this.pendingOrders.delete(oldestKey);
+    }
+
+    if (this.db?.isEnabled()) {
+      this.db
+        .recordPendingOrder({
+          orderId: cfData.order_id || orderId,
+          cfOrderId: String(cfData.cf_order_id || ''),
+          planId: plan.id,
+          amountInr: plan.amountInr,
+          email,
+          phone,
+          fullName: name,
+          checkoutSessionId: safeCs,
+        })
+        .catch(() => {});
     }
 
     return {
@@ -500,6 +522,8 @@ class BillingManager {
     const createdMs = cfOrder.created_at ? Date.parse(cfOrder.created_at) : NaN;
     const issuedAtMs = Number.isFinite(createdMs) ? createdMs : pending?.createdAt || Date.now();
     const email = cfOrder.customer_details?.customer_email || pending?.email || '';
+    const phone = sanitizePhone(cfOrder.customer_details?.customer_phone || pending?.phone || '');
+    const fullName = cfOrder.customer_details?.customer_name || pending?.fullName || '';
     const checkoutSessionId = String(cfOrder.order_tags?.cs || pending?.checkoutSessionId || '');
 
     const issued = this.issueLicenseKey({
@@ -508,6 +532,22 @@ class BillingManager {
       email,
       issuedAtMs,
     });
+
+    if (this.db?.isEnabled()) {
+      await this.db.fulfillPaidOrder({
+        orderId: cleanOrderId,
+        cfOrderId: String(cfOrder.cf_order_id || ''),
+        planId: issued.planId,
+        amountInr: paidAmount,
+        email,
+        phone,
+        fullName,
+        licenseKey: issued.licenseKey,
+        issuedAtMs: issued.issuedAt,
+        expiresAtMs: issued.expiresAt,
+        checkoutSessionId,
+      });
+    }
 
     const record = {
       orderId: cleanOrderId,
@@ -534,6 +574,186 @@ class BillingManager {
       daysRemaining: verified.daysRemaining || PLANS[issued.planId].durationDays,
       emailMasked: issued.emailMasked,
       checkoutSessionId,
+    };
+  }
+
+  _cacheKey(licenseKey, installToken) {
+    return crypto
+      .createHash('sha256')
+      .update(`${String(licenseKey || '').trim()}|${String(installToken || '').trim()}`)
+      .digest('hex');
+  }
+
+  async verifyAndBindDevice({
+    licenseKey,
+    installToken = '',
+    deviceId = '',
+    deviceName = 'Duo Device',
+    platform = 'unknown',
+  }) {
+    const cleanKey = String(licenseKey || '').trim();
+    const verified = this.verifyLicenseKey(cleanKey);
+    if (!verified.valid) {
+      return { ok: false, ...verified, licenseKey: '' };
+    }
+
+    if (!this.db?.isEnabled()) {
+      return {
+        ok: true,
+        ...verified,
+        licenseKey: cleanKey,
+        activeDevices: 1,
+        maxDevices: 1,
+      };
+    }
+
+    const cleanToken = String(installToken || '').trim();
+    const ck = this._cacheKey(cleanKey, cleanToken);
+    const cached = this.deviceBindingCache.get(ck);
+    const now = Date.now();
+    if (cached && cached.cachedUntil > now && cached.expiresAt > now) {
+      return {
+        ok: true,
+        ...verified,
+        licenseKey: cleanKey,
+        activeDevices: cached.activeDevices,
+        maxDevices: cached.maxDevices,
+      };
+    }
+
+    const dbRes = await this.db.activateOrCheckDevice({
+      licenseKey: cleanKey,
+      installToken: cleanToken,
+      deviceId,
+      deviceName,
+      platform,
+      planId: verified.planId,
+      issuedAtMs: verified.issuedAt,
+      expiresAtMs: verified.expiresAt,
+    });
+
+    if (dbRes?.networkError) {
+      // Fail-open briefly only if Supabase edge network blips, since HMAC signature is already verified.
+      return {
+        ok: true,
+        ...verified,
+        licenseKey: cleanKey,
+        activeDevices: 1,
+        maxDevices: 1,
+      };
+    }
+
+    if (!dbRes?.ok) {
+      this.deviceBindingCache.delete(ck);
+      return {
+        ok: false,
+        valid: false,
+        tier: 'free',
+        code: dbRes?.code || 'DEVICE_LOCK_REJECTED',
+        boundDeviceName: dbRes?.boundDeviceName || '',
+        error: dbRes?.error || 'Could not activate license on this device.',
+        reason: dbRes?.error || 'Could not activate license on this device.',
+        licenseKey: '',
+      };
+    }
+
+    this.deviceBindingCache.set(ck, {
+      expiresAt: verified.expiresAt,
+      cachedUntil: now + 45_000,
+      activeDevices: Number(dbRes.activeDevices) || 1,
+      maxDevices: Number(dbRes.maxDevices) || 1,
+    });
+    if (this.deviceBindingCache.size > 4000) {
+      const oldest = this.deviceBindingCache.keys().next().value;
+      if (oldest) this.deviceBindingCache.delete(oldest);
+    }
+
+    return {
+      ok: true,
+      ...verified,
+      licenseKey: cleanKey,
+      activeDevices: Number(dbRes.activeDevices) || 1,
+      maxDevices: Number(dbRes.maxDevices) || 1,
+    };
+  }
+
+  async deactivateDevice({ licenseKey, installToken }) {
+    const cleanKey = String(licenseKey || '').trim();
+    const cleanToken = String(installToken || '').trim();
+    const verified = this.verifyLicenseKey(cleanKey);
+    if (!verified.valid && !verified.expired) {
+      return { ok: false, error: 'Invalid license key.' };
+    }
+    this.deviceBindingCache.delete(this._cacheKey(cleanKey, cleanToken));
+    if (!this.db?.isEnabled()) {
+      return { ok: true, released: true };
+    }
+    return this.db.deactivateDevice({
+      licenseKey: cleanKey,
+      installToken: cleanToken,
+    });
+  }
+
+  async recoverLicenseByEmailPhone({
+    email,
+    phone,
+    installToken,
+    deviceId = '',
+    deviceName = 'Duo Device',
+    platform = 'unknown',
+  }) {
+    if (!this.db?.isEnabled()) {
+      return {
+        ok: false,
+        code: 'DB_DISABLED',
+        error: 'Database recovery is not enabled on this server.',
+      };
+    }
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPhone = sanitizePhone(phone);
+    if (!isValidEmail(cleanEmail) || !/^\d{10}$/.test(cleanPhone)) {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT',
+        error: 'Enter the valid email address and 10-digit mobile number used during checkout.',
+      };
+    }
+    const dbRes = await this.db.recoverByEmailPhone({
+      email: cleanEmail,
+      phone: cleanPhone,
+      installToken: String(installToken || '').trim(),
+      deviceId,
+      deviceName,
+      platform,
+    });
+    if (!dbRes?.ok || !dbRes?.licenseKey) {
+      return {
+        ok: false,
+        code: dbRes?.code || 'NOT_FOUND',
+        error: dbRes?.error || 'No active Duo Pro subscription found for that email and phone.',
+      };
+    }
+    const verified = this.verifyLicenseKey(dbRes.licenseKey);
+    if (!verified.valid) {
+      return {
+        ok: false,
+        code: 'LICENSE_EXPIRED',
+        error: verified.reason || 'Recovered subscription has expired.',
+      };
+    }
+    this.deviceBindingCache.set(this._cacheKey(dbRes.licenseKey, installToken), {
+      expiresAt: verified.expiresAt,
+      cachedUntil: Date.now() + 45_000,
+      activeDevices: 1,
+      maxDevices: 1,
+    });
+    return {
+      ok: true,
+      valid: true,
+      ...verified,
+      licenseKey: dbRes.licenseKey,
+      activeDevices: 1,
+      maxDevices: 1,
     };
   }
 }

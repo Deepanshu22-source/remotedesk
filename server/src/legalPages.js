@@ -175,7 +175,7 @@ function registerLegalRoutes(app, env = process.env) {
               <li>Unlimited remote session duration</li>
               <li>Unattended remote access to your own computers</li>
               <li>High-speed file transfer &amp; two-way voice</li>
-              <li>Works across Mac, Windows, Android &amp; Web</li>
+              <li>1-Device Pro License (transferable anytime)</li>
             </ul>
             <a class="btn" href="/checkout?plan=monthly">Subscribe Monthly — ₹199</a>
           </div>
@@ -186,7 +186,7 @@ function registerLegalRoutes(app, env = process.env) {
               <li>All Duo Pro features for a full year (₹83/mo)</li>
               <li>Unlimited sessions &amp; unattended access</li>
               <li>File transfer, clipboard sync &amp; two-way voice</li>
-              <li>Single License Key across all your devices</li>
+              <li>1-Device Pro License (transferable anytime)</li>
             </ul>
             <a class="btn" href="/checkout?plan=yearly">Subscribe Yearly — ₹1,000</a>
           </div>

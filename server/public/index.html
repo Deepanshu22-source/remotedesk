@@ -215,7 +215,7 @@
         <div id="mobSubActiveKey" class="sub-key-code"></div>
         <div class="grid-2" style="margin-top:8px;">
           <button id="btnMobCopyKey" type="button" class="btn btn-tonal btn-sm">Copy Key</button>
-          <button id="btnMobClearKey" type="button" class="btn btn-tonal btn-sm">Remove Key</button>
+          <button id="btnMobClearKey" type="button" class="btn btn-tonal btn-sm">Deactivate Device</button>
         </div>
       </div>
 
@@ -236,7 +236,7 @@
         <ul class="sub-perks">
           <li>Unlimited remote session duration (removes 5-min limit)</li>
           <li>Unattended remote access, file transfer &amp; two-way voice</li>
-          <li>One License Key for Mac, Windows, Android &amp; Web</li>
+          <li>1-Device Pro License (transferable anytime via Deactivate)</li>
         </ul>
 
         <button id="btnMobSubscribeNow" type="button" class="btn btn-primary btn-block">
@@ -250,6 +250,17 @@
             <button type="submit" class="btn btn-tonal btn-sm">Activate</button>
           </div>
         </form>
+
+        <details class="ice-settings" style="margin-top:8px;">
+          <summary style="font-size:12px;">Recover by Checkout Email &amp; Phone</summary>
+          <form id="mobRecoverForm" style="display:grid;gap:6px;margin-top:8px;">
+            <input id="mobRecoverEmail" type="email" placeholder="Checkout email" required />
+            <div class="pw-row">
+              <input id="mobRecoverPhone" type="tel" placeholder="10-digit phone" maxlength="14" required />
+              <button type="submit" class="btn btn-tonal btn-sm">Recover</button>
+            </div>
+          </form>
+        </details>
       </div>
 
       <button id="btnMobContinueFree" type="button" class="btn-text-sm" style="width:100%;margin-top:10px;text-align:center;">

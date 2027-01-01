@@ -9,6 +9,21 @@
 
   const STORAGE_KEY = 'remotedesk.preview.settings.v1';
 
+  function ensurePreviewInstallId() {
+    const k = 'duo.preview.installId.v1';
+    try {
+      const existing = localStorage.getItem(k);
+      if (existing && existing.length >= 16) return existing;
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      const id = 'inst_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(k, id);
+      return id;
+    } catch {
+      return 'inst_preview_fallback_1234567890';
+    }
+  }
+
   function defaultSettings() {
     return {
       signalingUrl: window.location.origin,
@@ -28,6 +43,7 @@
       autoStartHosting: 'false',
       autoCheckUpdates: 'true',
       licenseKey: '',
+      installId: ensurePreviewInstallId(),
     };
   }
 

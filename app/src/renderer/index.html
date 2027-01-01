@@ -597,7 +597,7 @@
           <div id="subActiveKeyPreview" class="sub-key-preview"></div>
           <div class="inline-actions">
             <button id="btnCopyActiveLicense" type="button" class="btn btn-tonal btn-sm">Copy License Key</button>
-            <button id="btnClearActiveLicense" type="button" class="btn btn-text btn-sm">Remove Key</button>
+            <button id="btnClearActiveLicense" type="button" class="btn btn-text btn-sm">Deactivate This Device (Move Key)</button>
           </div>
         </div>
       </div>
@@ -628,7 +628,7 @@
           <li><strong>Unlimited remote session time</strong> (removes 5-minute free limit)</li>
           <li><strong>Unattended Remote Access</strong> to connect anytime without someone at the screen</li>
           <li><strong>High-speed File Transfer &amp; Two-Way Voice</strong></li>
-          <li><strong>Cross-device License Key</strong> works on Mac, Windows, Android &amp; Web</li>
+          <li><strong>1-Device Pro Lock</strong> (transferable anytime via <em>Deactivate This Device</em>)</li>
         </ul>
 
         <button id="btnSubscribeNow" type="button" class="btn btn-primary btn-block sub-cta-btn">
@@ -642,6 +642,15 @@
             <button id="btnActivateSubLicense" type="submit" class="btn btn-tonal btn-sm">Activate</button>
           </div>
         </form>
+
+        <details class="advanced-details" style="margin-top:10px;">
+          <summary style="font-size:12px;">Lost your key? Recover by Checkout Email &amp; Phone</summary>
+          <form id="subRecoverEmailForm" class="sub-activate-row" style="margin-top:8px;flex-wrap:wrap;">
+            <input id="inputRecoverEmail" type="email" placeholder="Checkout email" autocomplete="email" style="min-width:160px;" required />
+            <input id="inputRecoverPhone" type="tel" placeholder="10-digit phone" maxlength="14" style="max-width:130px;" required />
+            <button type="submit" class="btn btn-tonal btn-sm">Recover</button>
+          </form>
+        </details>
       </div>
 
       <div class="sub-modal-footer">

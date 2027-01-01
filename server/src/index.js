@@ -7,6 +7,7 @@ const { Server } = require('socket.io');
 const { RoomManager } = require('./rooms');
 const { getTurnProviderName, resolveIceServers } = require('./ice');
 const { BillingManager } = require('./billing');
+const { SupabaseStore } = require('./supabaseStore');
 const { registerLegalRoutes } = require('./legalPages');
 
 function getLanAddresses() {
@@ -91,12 +92,20 @@ function createSignalingServer(options = {}) {
 
   const rooms = new RoomManager(options.rateLimiter);
   const billingEnv = options.billingEnv || process.env;
+  const dbStore =
+    options.dbStore ||
+    new SupabaseStore({
+      env: billingEnv,
+      enabled: options.supabaseEnabled,
+      fetchImpl: options.supabaseFetch,
+    });
   const billing =
     options.billing ||
     new BillingManager({
       env: billingEnv,
       fetchImpl: options.billingFetch,
       storePath: options.billingStorePath,
+      dbStore,
     });
   const enforceProUnattended =
     options.enforceProUnattended !== undefined
@@ -146,6 +155,7 @@ function createSignalingServer(options = {}) {
         code: 'FREE_LIMIT_REACHED',
         reason: 'Free 5-minute test session ended. Upgrade to Duo Pro for unlimited sessions.',
       };
+      dbStore.logSessionEnd({ sessionId: live.sessionId, reason: 'FREE_LIMIT_REACHED' });
       io.to(live.hostSocketId).emit('session:ended', payload);
       io.to(live.controllerSocketId).emit('session:ended', payload);
     }, freeSessionLimitMs);
@@ -419,31 +429,49 @@ function createSignalingServer(options = {}) {
 
   app.post('/api/billing/verify-license', billingJsonParser, async (req, res) => {
     const rawInput = String(req.body?.licenseKey || req.body?.orderId || '').trim();
+    const installToken = String(req.body?.installToken || '').trim();
+    const deviceId = String(req.body?.deviceId || '').trim();
+    const deviceName = String(req.body?.deviceName || 'Duo Device').trim();
+    const platform = String(req.body?.platform || 'unknown').trim();
+
+    let keyToVerify = rawInput;
     if (/^duo_[a-z0-9_-]{6,80}$/i.test(rawInput)) {
       const orderRes = await billing.verifyOrderAndIssueLicense(rawInput);
       if (!orderRes.ok) {
         res.status(400).json({ ok: false, valid: false, tier: 'free', error: orderRes.error });
         return;
       }
-      res.json({
-        ok: true,
-        valid: true,
-        tier: 'pro',
-        licenseKey: orderRes.licenseKey,
-        planId: orderRes.planId,
-        planName: orderRes.planName,
-        expiresAt: orderRes.expiresAt,
-        daysRemaining: orderRes.daysRemaining,
-        emailMasked: orderRes.emailMasked,
-      });
-      return;
+      keyToVerify = orderRes.licenseKey;
     }
-    const verified = billing.verifyLicenseKey(rawInput);
-    res.json({
-      ok: verified.valid,
-      ...verified,
-      licenseKey: verified.valid ? rawInput : '',
+
+    const bound = await billing.verifyAndBindDevice({
+      licenseKey: keyToVerify,
+      installToken,
+      deviceId,
+      deviceName,
+      platform,
     });
+    res.status(bound.valid ? 200 : bound.code === 'DEVICE_LIMIT_REACHED' || bound.code === 'LICENSE_REVOKED' ? 403 : 200).json(bound);
+  });
+
+  app.post('/api/billing/deactivate-device', billingJsonParser, async (req, res) => {
+    const result = await billing.deactivateDevice({
+      licenseKey: req.body?.licenseKey,
+      installToken: req.body?.installToken,
+    });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/billing/recover', billingJsonParser, async (req, res) => {
+    const result = await billing.recoverLicenseByEmailPhone({
+      email: req.body?.email,
+      phone: req.body?.phone,
+      installToken: req.body?.installToken,
+      deviceId: req.body?.deviceId,
+      deviceName: req.body?.deviceName,
+      platform: req.body?.platform,
+    });
+    res.status(result.ok ? 200 : result.code === 'DEVICE_LIMIT_REACHED' ? 403 : 400).json(result);
   });
 
   app.post('/api/billing/cashfree-webhook', billingJsonParser, async (req, res) => {
@@ -524,13 +552,29 @@ function createSignalingServer(options = {}) {
       if (typeof ack === 'function') ack({ ok: cs.length >= 8 });
     });
 
-    socket.on('billing:verify', (payload, ack) => {
-      const verified = billing.verifyLicenseKey(payload?.licenseKey);
-      if (typeof ack === 'function') ack({ ok: verified.valid, ...verified });
+    socket.on('billing:verify', async (payload, ack) => {
+      const verified = await billing.verifyAndBindDevice({
+        licenseKey: payload?.licenseKey,
+        installToken: payload?.installToken,
+        deviceId: payload?.deviceId,
+        deviceName: payload?.deviceName,
+        platform: payload?.platform,
+      });
+      if (typeof ack === 'function') ack(verified);
     });
 
-    socket.on('host:register', (payload, ack) => {
-      const hostIsPro = billing.verifyLicenseKey(payload?.licenseKey).valid;
+    socket.on('host:register', async (payload, ack) => {
+      let hostIsPro = false;
+      if (payload?.licenseKey) {
+        const check = await billing.verifyAndBindDevice({
+          licenseKey: payload.licenseKey,
+          installToken: payload.installToken,
+          deviceId: payload.deviceId,
+          deviceName: payload.hostName,
+          platform: payload.hostPlatform || payload.platform,
+        });
+        hostIsPro = Boolean(check.valid);
+      }
       const result = rooms.registerHost(socket.id, { ...(payload || {}), hostIsPro });
       if (typeof ack === 'function') ack(result);
     });
@@ -540,14 +584,26 @@ function createSignalingServer(options = {}) {
       if (typeof ack === 'function') ack(result);
     });
 
-    socket.on('host:update-unattended', (payload, ack) => {
-      const hostIsPro = billing.verifyLicenseKey(payload?.licenseKey).valid;
+    socket.on('host:update-unattended', async (payload, ack) => {
+      let hostIsPro = false;
+      let proCheckError = '';
+      if (payload?.licenseKey) {
+        const check = await billing.verifyAndBindDevice({
+          licenseKey: payload.licenseKey,
+          installToken: payload.installToken,
+          deviceId: rooms.socketToHost.get(socket.id) || '',
+          deviceName: payload.hostName || 'Duo Host',
+          platform: payload.platform || 'unknown',
+        });
+        hostIsPro = Boolean(check.valid);
+        if (!hostIsPro) proCheckError = check.error || '';
+      }
       if (enforceProUnattended && Boolean(payload?.enabled) && !hostIsPro) {
         if (typeof ack === 'function') {
           ack({
             ok: false,
             code: 'PRO_REQUIRED',
-            error: 'Duo Pro subscription is required to enable unattended remote access.',
+            error: proCheckError || 'Duo Pro subscription is required to enable unattended remote access.',
           });
         }
         return;
@@ -583,12 +639,26 @@ function createSignalingServer(options = {}) {
     });
 
     socket.on('controller:request-connect', async (payload, ack) => {
-      const controllerIsPro = billing.verifyLicenseKey(payload?.licenseKey).valid;
+      let controllerIsPro = false;
+      let licenseError = '';
+      if (payload?.licenseKey) {
+        const check = await billing.verifyAndBindDevice({
+          licenseKey: payload.licenseKey,
+          installToken: payload.installToken,
+          deviceName: payload.controllerName || 'Duo Controller',
+          platform: payload.platform || 'unknown',
+        });
+        controllerIsPro = Boolean(check.valid);
+        if (!controllerIsPro) licenseError = check.error || '';
+      }
       const result = rooms.requestConnect(socket.id, clientIp, payload, {
         controllerIsPro,
         enforceProUnattended,
       });
       if (!result.ok) {
+        if (result.code === 'PRO_REQUIRED' && licenseError) {
+          result.error = licenseError;
+        }
         if (typeof ack === 'function') ack(result);
         return;
       }
@@ -605,6 +675,13 @@ function createSignalingServer(options = {}) {
         scheduleFreeSessionTimer(session);
         const tier = session.isPro ? 'pro' : 'free';
         const maxDurationMs = session.isPro ? null : freeSessionLimitMs;
+        dbStore.logSessionStart({
+          sessionId: session.sessionId,
+          hostDeviceId: session.deviceId,
+          hostPlatform: session.hostPlatform,
+          tier,
+          autoApproved: true,
+        });
 
         io.to(session.hostSocketId).emit('session:approved', {
           sessionId: session.sessionId,
@@ -701,6 +778,13 @@ function createSignalingServer(options = {}) {
       scheduleFreeSessionTimer(session);
       const tier = session.isPro ? 'pro' : 'free';
       const maxDurationMs = session.isPro ? null : freeSessionLimitMs;
+      dbStore.logSessionStart({
+        sessionId: session.sessionId,
+        hostDeviceId: session.deviceId,
+        hostPlatform: session.hostPlatform,
+        tier,
+        autoApproved: false,
+      });
 
       io.to(session.hostSocketId).emit('session:approved', {
         sessionId: session.sessionId,
@@ -863,9 +947,11 @@ function createSignalingServer(options = {}) {
       const ended = rooms.endSessionBySocket(socket.id);
       if (!ended) return;
       clearSessionGraceTimers(ended.session.sessionId);
+      const reason = String(payload?.reason || 'Peer disconnected').slice(0, 120);
+      dbStore.logSessionEnd({ sessionId: ended.session.sessionId, reason });
       io.to(ended.peerSocketId).emit('session:ended', {
         sessionId: ended.session.sessionId,
-        reason: String(payload?.reason || 'Peer disconnected').slice(0, 120),
+        reason,
       });
     });
 
@@ -914,7 +1000,7 @@ function createSignalingServer(options = {}) {
     });
   });
 
-  return { app, httpServer, io, rooms, billing };
+  return { app, httpServer, io, rooms, billing, dbStore };
 }
 
 if (require.main === module) {

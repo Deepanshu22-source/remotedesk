@@ -282,4 +282,248 @@ describe('Cashfree billing, license verification, KYC pages & Pro gating', () =>
       await new Promise((resolve) => srv.httpServer.close(resolve));
     }
   });
+
+  it('enforces Supabase single-device lock (max 1 device), owner deactivation, and email+phone recovery', async () => {
+    const cfSecret = 'cfsk_ma_test_single_device_lock_secret';
+    const subscriptionsDb = new Map(); // licenseKey -> { planId, email, phone, boundToken, boundName }
+
+    const mockSupabaseFetch = async (url, init = {}) => {
+      assert.match(url, /\/functions\/v1\/duo-db$/);
+      const { action, params } = JSON.parse(init.body);
+
+      if (action === 'fulfill_paid_order') {
+        subscriptionsDb.set(params.p_license_key, {
+          planId: params.p_plan_id,
+          email: params.p_email.toLowerCase(),
+          phone: params.p_phone,
+          boundToken: '',
+          boundName: '',
+        });
+        return { ok: true, status: 200, json: async () => ({ ok: true, registered: true }) };
+      }
+
+      if (action === 'activate_or_check_device') {
+        const key = params.p_license_key;
+        const tok = params.p_install_token;
+        if (!tok || tok.length < 12) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: false, code: 'MISSING_DEVICE_TOKEN', error: 'Device token required' }),
+          };
+        }
+        if (!subscriptionsDb.has(key)) {
+          subscriptionsDb.set(key, {
+            planId: params.p_plan_id,
+            email: '',
+            phone: '',
+            boundToken: '',
+            boundName: '',
+          });
+        }
+        const sub = subscriptionsDb.get(key);
+        if (!sub.boundToken || sub.boundToken === tok) {
+          sub.boundToken = tok;
+          sub.boundName = params.p_device_name || 'Device 1';
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, bound: true, activeDevices: 1, maxDevices: 1 }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: false,
+            code: 'DEVICE_LIMIT_REACHED',
+            boundDeviceName: sub.boundName,
+            error: `Locked to ${sub.boundName} (1-device limit).`,
+          }),
+        };
+      }
+
+      if (action === 'deactivate_device') {
+        const sub = subscriptionsDb.get(params.p_license_key);
+        if (!sub || sub.boundToken !== params.p_install_token) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: false, error: 'Not the bound device' }),
+          };
+        }
+        sub.boundToken = '';
+        sub.boundName = '';
+        return { ok: true, status: 200, json: async () => ({ ok: true, released: true }) };
+      }
+
+      if (action === 'recover_by_email_phone') {
+        const match = Array.from(subscriptionsDb.entries()).find(
+          ([, v]) => v.email === params.p_email.toLowerCase() && v.phone === params.p_phone
+        );
+        if (!match) {
+          return { ok: true, status: 200, json: async () => ({ ok: false, code: 'NOT_FOUND', error: 'Not found' }) };
+        }
+        const [licKey, sub] = match;
+        if (sub.boundToken && sub.boundToken !== params.p_install_token) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: false,
+              code: 'DEVICE_LIMIT_REACHED',
+              error: `Already active on ${sub.boundName}`,
+            }),
+          };
+        }
+        sub.boundToken = params.p_install_token;
+        sub.boundName = params.p_device_name || 'Recovered Device';
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, licenseKey: licKey, planId: sub.planId }),
+        };
+      }
+
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    };
+
+    const mockCashfreeFetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        cf_order_id: '777888',
+        order_id: 'duo_yearly_locktest1',
+        order_amount: 1000.0,
+        order_status: 'PAID',
+        created_at: '2027-01-01T12:00:00Z',
+        customer_details: {
+          customer_email: 'owner@example.com',
+          customer_phone: '9876543210',
+          customer_name: 'Owner',
+        },
+        order_tags: { plan: 'yearly' },
+      }),
+    });
+
+    const srv = createSignalingServer({
+      corsOrigin: '*',
+      billingEnv: {
+        CASHFREE_APP_ID: 'TEST_APP',
+        CASHFREE_SECRET_KEY: cfSecret,
+        CASHFREE_ENV: 'sandbox',
+      },
+      billingFetch: mockCashfreeFetch,
+      billingStorePath: null,
+      supabaseEnabled: true,
+      supabaseFetch: mockSupabaseFetch,
+      enforceProUnattended: true,
+    });
+    await new Promise((resolve) => srv.httpServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${srv.httpServer.address().port}`;
+
+    const host = await connectClient(baseUrl);
+    const friendCtrl = await connectClient(baseUrl);
+    try {
+      // Fulfill paid order -> stored in Supabase with max_devices = 1.
+      const orderRes = await (await fetch(`${baseUrl}/api/billing/order/duo_yearly_locktest1`)).json();
+      assert.equal(orderRes.ok, true);
+      const licenseKey = orderRes.licenseKey;
+
+      // 1. Device A activates license -> succeeds (1/1 bound).
+      const devAToken = 'inst_owner_macbook_111122223333';
+      const devARes = await fetch(`${baseUrl}/api/billing/verify-license`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          licenseKey,
+          installToken: devAToken,
+          deviceName: 'Owner MacBook',
+          platform: 'darwin',
+        }),
+      });
+      assert.equal(devARes.status, 200);
+      const devAData = await devARes.json();
+      assert.equal(devAData.valid, true);
+      assert.equal(devAData.activeDevices, 1);
+
+      // 2. Device B (friend) tries to activate the SAME key -> rejected with 403 DEVICE_LIMIT_REACHED!
+      const devBToken = 'inst_friend_windows_444455556666';
+      const devBRes = await fetch(`${baseUrl}/api/billing/verify-license`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          licenseKey,
+          installToken: devBToken,
+          deviceName: 'Friend PC',
+          platform: 'win32',
+        }),
+      });
+      assert.equal(devBRes.status, 403);
+      const devBData = await devBRes.json();
+      assert.equal(devBData.valid, false);
+      assert.equal(devBData.code, 'DEVICE_LIMIT_REACHED');
+
+      // 3. Device B cannot hijack via Email + Phone recovery while Device A is bound.
+      const blockedRecover = await fetch(`${baseUrl}/api/billing/recover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'owner@example.com',
+          phone: '9876543210',
+          installToken: devBToken,
+          deviceName: 'Friend PC',
+        }),
+      });
+      assert.equal(blockedRecover.status, 403);
+
+      // 4. Device B also cannot bypass the 1-device lock on Socket.io unattended host settings.
+      await emitAck(friendCtrl, 'host:register', { pin: '334455', hostName: 'Friend Host' });
+      const friendUnattended = await emitAck(friendCtrl, 'host:update-unattended', {
+        enabled: true,
+        password: 'FriendPassword99',
+        licenseKey,
+        installToken: devBToken,
+      });
+      assert.equal(friendUnattended.ok, false);
+      assert.equal(friendUnattended.code, 'PRO_REQUIRED');
+
+      // 5. Device B cannot deactivate Device A's lock (wrong installToken).
+      const spoofDeact = await fetch(`${baseUrl}/api/billing/deactivate-device`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey, installToken: devBToken }),
+      });
+      assert.equal(spoofDeact.status, 400);
+
+      // 6. Owner Device A deactivates its own device -> releases slot, allowing transfer to new PC!
+      const ownerDeact = await fetch(`${baseUrl}/api/billing/deactivate-device`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey, installToken: devAToken }),
+      });
+      assert.equal(ownerDeact.status, 200);
+
+      const newPcRecover = await fetch(`${baseUrl}/api/billing/recover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'owner@example.com',
+          phone: '9876543210',
+          installToken: devBToken,
+          deviceName: 'Owner New Windows PC',
+          platform: 'win32',
+        }),
+      });
+      assert.equal(newPcRecover.status, 200);
+      const recovered = await newPcRecover.json();
+      assert.equal(recovered.ok, true);
+      assert.equal(recovered.licenseKey, licenseKey);
+    } finally {
+      host.disconnect();
+      friendCtrl.disconnect();
+      srv.io.close();
+      await new Promise((resolve) => srv.httpServer.close(resolve));
+    }
+  });
 });

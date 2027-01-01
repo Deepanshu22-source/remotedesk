@@ -94,7 +94,7 @@
         const expStr = subscriptionState.expiresAt
           ? new Date(subscriptionState.expiresAt).toLocaleDateString()
           : '';
-        $('subActiveExpiry').textContent = `Active until ${expStr} (${subscriptionState.daysRemaining} days remaining). Copy your License Key below to unlock Duo Pro on your other devices.`;
+        $('subActiveExpiry').textContent = `Active until ${expStr} (${subscriptionState.daysRemaining} days remaining) · Locked to this device (1/1). Click "Deactivate This Device" below to move your license to another computer.`;
       }
       if ($('subActiveKeyPreview')) {
         $('subActiveKeyPreview').textContent = subscriptionState.licenseKey;
@@ -171,6 +171,15 @@
     return true;
   }
 
+  function getDeviceBindMeta() {
+    return {
+      installToken: settings?.installId || '',
+      deviceId: hostSession?.getState().deviceId || settings?.deviceId || '',
+      deviceName: settings?.displayName || appInfo?.hostname || 'Duo Desktop',
+      platform: appInfo?.platform || 'unknown',
+    };
+  }
+
   async function verifySavedLicenseWithServer() {
     const key = String(settings?.licenseKey || '').trim();
     if (!key) {
@@ -191,7 +200,7 @@
       const res = await fetch(`${baseUrl}/api/billing/verify-license`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ licenseKey: key }),
+        body: JSON.stringify({ licenseKey: key, ...getDeviceBindMeta() }),
       });
       const data = await res.json();
       if (data?.valid) {
@@ -864,9 +873,24 @@
     });
     socket.on('billing:activated', async (data) => {
       if (data?.licenseKey) {
-        await applyVerifiedLicense({ ...data, valid: true }, data.licenseKey);
+        const baseUrl = String(settings?.signalingUrl || '').replace(/\/+$/, '');
+        try {
+          const bindRes = await fetch(`${baseUrl}/api/billing/verify-license`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ licenseKey: data.licenseKey, ...getDeviceBindMeta() }),
+          });
+          const bindJson = await bindRes.json();
+          if (bindJson?.valid) {
+            await applyVerifiedLicense(bindJson, data.licenseKey);
+          } else {
+            await applyVerifiedLicense({ ...data, valid: true }, data.licenseKey);
+          }
+        } catch {
+          await applyVerifiedLicense({ ...data, valid: true }, data.licenseKey);
+        }
         $('subModalReason')?.classList.add('hidden');
-        setSubModalStatus('Payment verified! Duo Pro is now unlocked on this computer.', 'ok');
+        setSubModalStatus('Payment verified! Duo Pro is now locked to this computer.', 'ok');
         addLog(`Activated ${data.planName || 'Duo Pro'} subscription.`);
       }
     });
@@ -953,7 +977,7 @@
         const res = await fetch(`${baseUrl}/api/billing/verify-license`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ licenseKey: raw }),
+          body: JSON.stringify({ licenseKey: raw, ...getDeviceBindMeta() }),
         });
         const data = await res.json();
         if (!res.ok || !data?.valid) {
@@ -969,6 +993,32 @@
         setSubModalStatus(`Could not verify license: ${err.message}`, 'err');
       }
     });
+    $('subRecoverEmailForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = $('inputRecoverEmail')?.value.trim() || '';
+      const phone = $('inputRecoverPhone')?.value.trim() || '';
+      if (!email || !phone) return;
+      const baseUrl = String(settings?.signalingUrl || '').replace(/\/+$/, '');
+      setSubModalStatus('Looking up your Duo Pro subscription…');
+      try {
+        const res = await fetch(`${baseUrl}/api/billing/recover`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, phone, ...getDeviceBindMeta() }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok || !data?.licenseKey) {
+          setSubModalStatus(data?.error || 'Could not recover subscription.', 'err');
+          return;
+        }
+        await applyVerifiedLicense(data, data.licenseKey);
+        $('subModalReason')?.classList.add('hidden');
+        setSubModalStatus(`${data.planName || 'Duo Pro'} recovered & bound to this computer!`, 'ok');
+        addLog(`Recovered ${data.planName || 'Duo Pro'} subscription.`);
+      } catch (err) {
+        setSubModalStatus(`Recovery failed: ${err.message}`, 'err');
+      }
+    });
     $('btnCopyActiveLicense')?.addEventListener('click', () => {
       if (subscriptionState.licenseKey) {
         navigator.clipboard.writeText(subscriptionState.licenseKey).catch(() => {});
@@ -976,6 +1026,19 @@
       }
     });
     $('btnClearActiveLicense')?.addEventListener('click', async () => {
+      const currentKey = subscriptionState.licenseKey || settings?.licenseKey || '';
+      const baseUrl = String(settings?.signalingUrl || '').replace(/\/+$/, '');
+      if (currentKey && /^https?:\/\//i.test(baseUrl)) {
+        try {
+          await fetch(`${baseUrl}/api/billing/deactivate-device`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ licenseKey: currentKey, installToken: settings?.installId || '' }),
+          });
+        } catch {
+          // ignore offline error
+        }
+      }
       settings = await window.remoteDesk.saveSettings({ licenseKey: '' });
       subscriptionState = {
         isPro: false,
@@ -986,7 +1049,7 @@
         licenseKey: '',
       };
       renderSubscriptionUI();
-      setSubModalStatus('Removed License Key from this device.');
+      setSubModalStatus('Deactivated this device. You can now activate your License Key on another device.', 'ok');
     });
 
     // Left navigation rail
@@ -1625,6 +1688,7 @@
       getAllowResolutionResize: () => $('chkAllowResize').checked,
       getSignalingUrl: () => settings?.signalingUrl || '',
       getLicenseKey: () => subscriptionState.licenseKey || settings?.licenseKey || '',
+      getInstallToken: () => settings?.installId || '',
       onLog: addLog,
       onEvent: (eventName, payload) => {
         if (eventName === 'incoming-request') {
@@ -1672,6 +1736,7 @@
       getIceServers,
       getLocalPlatform: () => appInfo?.platform || 'unknown',
       getLicenseKey: () => subscriptionState.licenseKey || settings?.licenseKey || '',
+      getInstallToken: () => settings?.installId || '',
       videoEl: $('remoteVideo'),
       viewportEl: $('videoViewport'),
       onEvent: (eventName, payload) => {

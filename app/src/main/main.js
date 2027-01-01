@@ -1,4 +1,5 @@
 const { execFile } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -108,6 +109,7 @@ const DEFAULT_SETTINGS = {
   autoStartHosting: 'false',
   autoCheckUpdates: 'true',
   licenseKey: '',
+  installId: '',
 };
 
 let keepAwakeBlockerId = null;
@@ -204,22 +206,33 @@ function getSettingsPath() {
 }
 
 function readSettings() {
+  let parsed = {};
   try {
     const raw = fs.readFileSync(getSettingsPath(), 'utf8');
-    const parsed = JSON.parse(raw);
-    const merged = { ...DEFAULT_SETTINGS, ...parsed };
-    if (process.env.REMOTE_DESK_SIGNALING_URL) {
-      merged.signalingUrl = process.env.REMOTE_DESK_SIGNALING_URL;
-    } else if (
-      merged.signalingUrl === 'http://localhost:4000' &&
-      DEFAULT_SETTINGS.signalingUrl !== 'http://localhost:4000'
-    ) {
-      merged.signalingUrl = DEFAULT_SETTINGS.signalingUrl;
-    }
-    return merged;
+    parsed = JSON.parse(raw) || {};
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    parsed = {};
   }
+  const merged = { ...DEFAULT_SETTINGS, ...parsed };
+  if (process.env.REMOTE_DESK_SIGNALING_URL) {
+    merged.signalingUrl = process.env.REMOTE_DESK_SIGNALING_URL;
+  } else if (
+    merged.signalingUrl === 'http://localhost:4000' &&
+    DEFAULT_SETTINGS.signalingUrl !== 'http://localhost:4000'
+  ) {
+    merged.signalingUrl = DEFAULT_SETTINGS.signalingUrl;
+  }
+  if (!merged.installId || typeof merged.installId !== 'string' || merged.installId.length < 16) {
+    merged.installId = `inst_${crypto.randomBytes(16).toString('hex')}`;
+    try {
+      const filePath = getSettingsPath();
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, JSON.stringify(merged, null, 2), 'utf8');
+    } catch {
+      // ignore read-only test dir
+    }
+  }
+  return merged;
 }
 
 function writeSettings(patch) {

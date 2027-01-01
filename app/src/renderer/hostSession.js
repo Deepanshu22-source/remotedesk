@@ -73,6 +73,7 @@
       getAllowResolutionResize,
       getSignalingUrl,
       getLicenseKey,
+      getInstallToken,
       onEvent,
       onLog,
     }) {
@@ -88,6 +89,7 @@
       this.getAllowResolutionResize = getAllowResolutionResize || (() => true);
       this.getSignalingUrl = getSignalingUrl || (() => '');
       this.getLicenseKey = getLicenseKey || (() => '');
+      this.getInstallToken = getInstallToken || (() => '');
       this.onEvent = onEvent;
       this.onLog = onLog;
 
@@ -360,6 +362,7 @@
             unattendedPassword: unattended?.password || '',
             unattendedAllowControl: source.kind !== 'window',
             licenseKey: this.getLicenseKey(),
+            installToken: this.getInstallToken(),
           },
           resolve
         );
@@ -459,7 +462,10 @@
             enabled: Boolean(enabled),
             password: password || '',
             allowControl: src?.kind !== 'window',
+            hostName: this.getDisplayName(),
+            platform: this.getHostPlatform(),
             licenseKey: this.getLicenseKey(),
+            installToken: this.getInstallToken(),
           },
           resolve
         );
