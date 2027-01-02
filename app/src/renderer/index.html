@@ -610,25 +610,25 @@
 
         <div class="sub-plan-grid" role="radiogroup" aria-label="Duo Pro plans">
           <button id="btnPlanMonthly" type="button" class="sub-plan-card" data-plan="monthly">
-            <span class="sub-plan-tag">30-Day Pass</span>
+            <span id="subMonthlyTag" class="sub-plan-tag">30-Day Pass</span>
             <div class="sub-plan-name">Monthly</div>
-            <div class="sub-plan-price">₹199 <span>/ month</span></div>
+            <div class="sub-plan-price"><span id="subMonthlyPrice" style="font-size:22px;font-weight:700;color:#e8eaed;">₹199</span> <span>/ month</span></div>
             <div class="sub-plan-meta">Instant UPI QR &amp; Cards</div>
           </button>
 
           <button id="btnPlanYearly" type="button" class="sub-plan-card selected" data-plan="yearly">
-            <span class="sub-plan-tag save">Save 58%</span>
+            <span id="subYearlyTag" class="sub-plan-tag save">Save 58%</span>
             <div class="sub-plan-name">Yearly</div>
-            <div class="sub-plan-price">₹1,000 <span>/ year</span></div>
-            <div class="sub-plan-meta">Just ₹83/mo · 365 Days</div>
+            <div class="sub-plan-price"><span id="subYearlyPrice" style="font-size:22px;font-weight:700;color:#e8eaed;">₹1,000</span> <span>/ year</span></div>
+            <div id="subYearlyMeta" class="sub-plan-meta">Just ₹83/mo · 365 Days</div>
           </button>
         </div>
 
         <ul class="sub-perks-list">
-          <li><strong>Unlimited remote session time</strong> (removes 5-minute free limit)</li>
+          <li><strong>Unlimited remote session time</strong> (removes free test limit)</li>
           <li><strong>Unattended Remote Access</strong> to connect anytime without someone at the screen</li>
           <li><strong>High-speed File Transfer &amp; Two-Way Voice</strong></li>
-          <li><strong>1-Device Pro Lock</strong> (transferable anytime via <em>Deactivate This Device</em>)</li>
+          <li id="subDeviceLimitPerk"><strong>1-Device Pro Lock</strong> (transferable anytime via <em>Deactivate This Device</em>)</li>
         </ul>
 
         <button id="btnSubscribeNow" type="button" class="btn btn-primary btn-block sub-cta-btn">

@@ -5,6 +5,7 @@ const path = require('node:path');
 const express = require('express');
 const { Server } = require('socket.io');
 const { RoomManager } = require('./rooms');
+const { RateLimiter } = require('./auth');
 const { getTurnProviderName, resolveIceServers } = require('./ice');
 const { BillingManager } = require('./billing');
 const { SupabaseStore } = require('./supabaseStore');
@@ -107,7 +108,7 @@ function createSignalingServer(options = {}) {
       storePath: options.billingStorePath,
       dbStore,
     });
-  const enforceProUnattended =
+  const baseEnforceProUnattended =
     options.enforceProUnattended !== undefined
       ? Boolean(options.enforceProUnattended)
       : Boolean(
@@ -115,10 +116,18 @@ function createSignalingServer(options = {}) {
           billingEnv.ENFORCE_PRO_BILLING === 'true' ||
           billing.isGatewayConfigured()
         );
-  const freeSessionLimitMs =
-    options.freeSessionLimitMs !== undefined
-      ? Number(options.freeSessionLimitMs)
-      : Number(billingEnv.FREE_SESSION_LIMIT_MS) || 5 * 60 * 1000;
+  const isProEnforcedNow = () => billing.isBillingEnabled() && baseEnforceProUnattended;
+  const getFreeSessionLimitMsNow = () => {
+    if (!billing.isBillingEnabled()) return 0;
+    if (options.freeSessionLimitMs !== undefined) return Number(options.freeSessionLimitMs);
+    if (billingEnv.FREE_SESSION_LIMIT_MS !== undefined) return Number(billingEnv.FREE_SESSION_LIMIT_MS) || 0;
+    return billing.getFreeSessionLimitMs();
+  };
+  const adminLoginLimiter = new RateLimiter({
+    maxFailures: 5,
+    windowMs: 60_000,
+    blockMs: 60_000,
+  });
   const ipSocketCounts = new Map();
   const maxSocketsPerIp = Number(options.maxSocketsPerIp || process.env.MAX_SOCKETS_PER_IP) || 30;
   const sessionGraceMs = Number(options.sessionGraceMs ?? process.env.SESSION_GRACE_MS) || 25_000;
@@ -130,6 +139,12 @@ function createSignalingServer(options = {}) {
       clearTimeout(timer);
       sessionLimitTimers.delete(sessionId);
     }
+  };
+  const clearAllSessionLimitTimers = () => {
+    for (const timer of sessionLimitTimers.values()) {
+      clearTimeout(timer);
+    }
+    sessionLimitTimers.clear();
   };
   const clearSessionGraceTimers = (sessionId) => {
     clearSessionLimitTimer(sessionId);
@@ -144,24 +159,37 @@ function createSignalingServer(options = {}) {
   };
   const scheduleFreeSessionTimer = (session) => {
     clearSessionLimitTimer(session.sessionId);
-    if (session.isPro || !freeSessionLimitMs || freeSessionLimitMs <= 0) return;
+    const limitMs = getFreeSessionLimitMsNow();
+    if (session.isPro || !billing.isBillingEnabled() || !limitMs || limitMs <= 0) return;
+    const minsLabel = Math.max(1, Math.round(limitMs / 60000));
     const timer = setTimeout(() => {
       sessionLimitTimers.delete(session.sessionId);
+      if (!billing.isBillingEnabled()) return;
       const live = rooms.sessions.get(session.sessionId);
       if (!live) return;
       rooms._destroySession(live.sessionId, live.controllerSocketId);
       const payload = {
         sessionId: live.sessionId,
         code: 'FREE_LIMIT_REACHED',
-        reason: 'Free 5-minute test session ended. Upgrade to Duo Pro for unlimited sessions.',
+        reason: `Free ${minsLabel}-minute test session ended. Upgrade to Duo Pro for unlimited sessions.`,
       };
       dbStore.logSessionEnd({ sessionId: live.sessionId, reason: 'FREE_LIMIT_REACHED' });
       io.to(live.hostSocketId).emit('session:ended', payload);
       io.to(live.controllerSocketId).emit('session:ended', payload);
-    }, freeSessionLimitMs);
+    }, limitMs);
     timer.unref?.();
     sessionLimitTimers.set(session.sessionId, timer);
   };
+
+  if (dbStore.isEnabled()) {
+    billing.syncSettingsFromDb().catch(() => {});
+  }
+  const settingsSyncTimer = setInterval(() => {
+    if (dbStore.isEnabled()) {
+      billing.syncSettingsFromDb().catch(() => {});
+    }
+  }, 45_000);
+  settingsSyncTimer.unref?.();
   const pruneTimer = setInterval(() => {
     const { expiredRequests } = rooms.pruneStale();
     for (const req of expiredRequests) {
@@ -175,14 +203,12 @@ function createSignalingServer(options = {}) {
   pruneTimer.unref?.();
   httpServer.on('close', () => {
     clearInterval(pruneTimer);
+    clearInterval(settingsSyncTimer);
     for (const timer of graceTimers.values()) {
       clearTimeout(timer);
     }
     graceTimers.clear();
-    for (const timer of sessionLimitTimers.values()) {
-      clearTimeout(timer);
-    }
-    sessionLimitTimers.clear();
+    clearAllSessionLimitTimers();
   });
 
   app.get('/health', (_req, res) => {
@@ -396,10 +422,119 @@ function createSignalingServer(options = {}) {
     return `${protocol}://${hostHeader}`;
   };
 
-  registerLegalRoutes(app, billingEnv);
+  registerLegalRoutes(app, billingEnv, () => billing.getPublicConfig());
 
   app.get('/checkout', (_req, res) => {
     res.sendFile(path.join(__dirname, '..', 'public', 'checkout.html'));
+  });
+
+  app.get('/admin', (_req, res) => {
+    res.sendFile(path.join(__dirname, '..', 'public', 'admin.html'));
+  });
+
+  const requireAdminAuth = (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = billing.verifyAdminToken(token);
+    if (!verified.ok) {
+      res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Admin session expired or unauthorized.' });
+      return null;
+    }
+    return verified.adminPassword;
+  };
+
+  app.get('/api/admin/status', async (_req, res) => {
+    const status = await billing.getAdminStatus();
+    res.json(status);
+  });
+
+  app.post('/api/admin/setup', billingJsonParser, async (req, res) => {
+    const ip = req.ip || 'unknown';
+    const check = adminLoginLimiter.check(ip, 'admin');
+    if (!check.allowed) {
+      res.status(429).json({ ok: false, error: 'Too many attempts. Try again in 1 minute.' });
+      return;
+    }
+    const result = await billing.setupAdminPassword(req.body?.password);
+    if (!result.ok) {
+      adminLoginLimiter.recordFailure(ip, 'admin');
+      res.status(400).json(result);
+      return;
+    }
+    adminLoginLimiter.reset(ip, 'admin');
+    res.json(result);
+  });
+
+  app.post('/api/admin/login', billingJsonParser, async (req, res) => {
+    const ip = req.ip || 'unknown';
+    const check = adminLoginLimiter.check(ip, 'admin');
+    if (!check.allowed) {
+      res.status(429).json({ ok: false, error: 'Too many failed login attempts. Wait 60 seconds.' });
+      return;
+    }
+    const result = await billing.loginAdmin(req.body?.password);
+    if (!result.ok) {
+      adminLoginLimiter.recordFailure(ip, 'admin');
+      res.status(401).json(result);
+      return;
+    }
+    adminLoginLimiter.reset(ip, 'admin');
+    res.json(result);
+  });
+
+  app.post('/api/admin/change-password', billingJsonParser, async (req, res) => {
+    const adminPw = requireAdminAuth(req, res);
+    if (adminPw === null) return;
+    const result = await billing.changeAdminPassword(adminPw, req.body?.newPassword);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get('/api/admin/overview', async (req, res) => {
+    const adminPw = requireAdminAuth(req, res);
+    if (adminPw === null) return;
+    const overview = await billing.getAdminOverview(adminPw);
+    if (!overview?.ok) {
+      res.status(overview?.code === 'UNAUTHORIZED' ? 401 : 400).json(overview);
+      return;
+    }
+    res.json({
+      ...overview,
+      realtime: rooms.getStats(),
+    });
+  });
+
+  app.post('/api/admin/settings', billingJsonParser, async (req, res) => {
+    const adminPw = requireAdminAuth(req, res);
+    if (adminPw === null) return;
+    const updated = await billing.updateAdminSettings(adminPw, req.body || {});
+    if (!updated.ok) {
+      res.status(updated.code === 'UNAUTHORIZED' ? 401 : 400).json(updated);
+      return;
+    }
+    if (!billing.isBillingEnabled() || getFreeSessionLimitMsNow() <= 0) {
+      clearAllSessionLimitTimers();
+    }
+    io.emit('billing:config-updated', updated.config);
+    res.json(updated);
+  });
+
+  app.post('/api/admin/comp-license', billingJsonParser, async (req, res) => {
+    const adminPw = requireAdminAuth(req, res);
+    if (adminPw === null) return;
+    const comp = await billing.issueCompLicense({
+      planId: req.body?.planId,
+      email: req.body?.email,
+      phone: req.body?.phone,
+      fullName: req.body?.fullName,
+    });
+    res.json(comp);
+  });
+
+  app.post('/api/admin/subscriptions/:id/action', billingJsonParser, async (req, res) => {
+    const adminPw = requireAdminAuth(req, res);
+    if (adminPw === null) return;
+    const result = await billing.adminManageSubscription(adminPw, req.params.id, req.body?.action);
+    res.status(result.ok ? 200 : 400).json(result);
   });
 
   app.get('/api/billing/plans', (_req, res) => {
@@ -585,9 +720,9 @@ function createSignalingServer(options = {}) {
     });
 
     socket.on('host:update-unattended', async (payload, ack) => {
-      let hostIsPro = false;
+      let hostIsPro = !billing.isBillingEnabled();
       let proCheckError = '';
-      if (payload?.licenseKey) {
+      if (!hostIsPro && payload?.licenseKey) {
         const check = await billing.verifyAndBindDevice({
           licenseKey: payload.licenseKey,
           installToken: payload.installToken,
@@ -598,7 +733,7 @@ function createSignalingServer(options = {}) {
         hostIsPro = Boolean(check.valid);
         if (!hostIsPro) proCheckError = check.error || '';
       }
-      if (enforceProUnattended && Boolean(payload?.enabled) && !hostIsPro) {
+      if (isProEnforcedNow() && Boolean(payload?.enabled) && !hostIsPro) {
         if (typeof ack === 'function') {
           ack({
             ok: false,
@@ -639,9 +774,9 @@ function createSignalingServer(options = {}) {
     });
 
     socket.on('controller:request-connect', async (payload, ack) => {
-      let controllerIsPro = false;
+      let controllerIsPro = !billing.isBillingEnabled();
       let licenseError = '';
-      if (payload?.licenseKey) {
+      if (!controllerIsPro && payload?.licenseKey) {
         const check = await billing.verifyAndBindDevice({
           licenseKey: payload.licenseKey,
           installToken: payload.installToken,
@@ -653,7 +788,7 @@ function createSignalingServer(options = {}) {
       }
       const result = rooms.requestConnect(socket.id, clientIp, payload, {
         controllerIsPro,
-        enforceProUnattended,
+        enforceProUnattended: isProEnforcedNow(),
       });
       if (!result.ok) {
         if (result.code === 'PRO_REQUIRED' && licenseError) {
@@ -672,9 +807,12 @@ function createSignalingServer(options = {}) {
           return;
         }
 
+        const effectivePro = Boolean(session.isPro || !billing.isBillingEnabled());
+        session.isPro = effectivePro;
         scheduleFreeSessionTimer(session);
-        const tier = session.isPro ? 'pro' : 'free';
-        const maxDurationMs = session.isPro ? null : freeSessionLimitMs;
+        const limitNow = getFreeSessionLimitMsNow();
+        const tier = effectivePro ? 'pro' : 'free';
+        const maxDurationMs = effectivePro || limitNow <= 0 ? null : limitNow;
         dbStore.logSessionStart({
           sessionId: session.sessionId,
           hostDeviceId: session.deviceId,
@@ -775,9 +913,12 @@ function createSignalingServer(options = {}) {
         return;
       }
 
+      const effectivePro = Boolean(session.isPro || !billing.isBillingEnabled());
+      session.isPro = effectivePro;
       scheduleFreeSessionTimer(session);
-      const tier = session.isPro ? 'pro' : 'free';
-      const maxDurationMs = session.isPro ? null : freeSessionLimitMs;
+      const limitNow = getFreeSessionLimitMsNow();
+      const tier = effectivePro ? 'pro' : 'free';
+      const maxDurationMs = effectivePro || limitNow <= 0 ? null : limitNow;
       dbStore.logSessionStart({
         sessionId: session.sessionId,
         hostDeviceId: session.deviceId,

@@ -526,4 +526,168 @@ describe('Cashfree billing, license verification, KYC pages & Pro gating', () =>
       await new Promise((resolve) => srv.httpServer.close(resolve));
     }
   });
+
+  it('supports /admin password setup, 1-click payment toggle, live price updates, and comp Pro keys', async () => {
+    const cfSecret = 'cfsk_ma_test_admin_dynamic_pricing';
+    let lastCreatedAmount = 0;
+
+    const srv = createSignalingServer({
+      corsOrigin: '*',
+      billingEnv: {
+        CASHFREE_APP_ID: 'TEST_ADMIN_CF',
+        CASHFREE_SECRET_KEY: cfSecret,
+        CASHFREE_ENV: 'sandbox',
+      },
+      billingFetch: async (_url, init = {}) => {
+        const body = JSON.parse(init.body);
+        lastCreatedAmount = body.order_amount;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            cf_order_id: '888111',
+            order_id: body.order_id,
+            order_amount: body.order_amount,
+            payment_session_id: `session_${body.order_id}`,
+          }),
+        };
+      },
+      billingStorePath: null,
+      supabaseEnabled: false,
+      enforceProUnattended: true,
+    });
+    await new Promise((resolve) => srv.httpServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${srv.httpServer.address().port}`;
+
+    const host = await connectClient(baseUrl);
+    const ctrl = await connectClient(baseUrl);
+    try {
+      // 1. /admin page serves HTML cleanly and status starts without password.
+      const adminPage = await fetch(`${baseUrl}/admin`);
+      assert.equal(adminPage.status, 200);
+      const st0 = await (await fetch(`${baseUrl}/api/admin/status`)).json();
+      assert.equal(st0.hasAdminPassword, false);
+
+      // 2. Unauthenticated admin settings call must fail with 401.
+      const unauth = await fetch(`${baseUrl}/api/admin/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ billingEnabled: false }),
+      });
+      assert.equal(unauth.status, 401);
+
+      // 3. First-time setup creates password & rejects second setup call.
+      const setupRes = await (
+        await fetch(`${baseUrl}/api/admin/setup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: 'MyAdminSecretPassword!' }),
+        })
+      ).json();
+      assert.equal(setupRes.ok, true);
+      assert.ok(setupRes.token);
+
+      const secondSetup = await fetch(`${baseUrl}/api/admin/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'AttackerOverwritePassword!' }),
+      });
+      assert.equal(secondSetup.status, 400);
+
+      // 4. 1-Click "Remove Payment" (billingEnabled: false) broadcasts live & unlocks unattended access without a license!
+      const cfgBroadcastP = waitForEvent(ctrl, 'billing:config-updated');
+      const disableRes = await (
+        await fetch(`${baseUrl}/api/admin/settings`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${setupRes.token}`,
+          },
+          body: JSON.stringify({ billingEnabled: false }),
+        })
+      ).json();
+      assert.equal(disableRes.ok, true);
+      assert.equal(disableRes.config.billingEnabled, false);
+      const liveCfg = await cfgBroadcastP;
+      assert.equal(liveCfg.billingEnabled, false);
+
+      const reg = await emitAck(host, 'host:register', { pin: '565656', hostName: 'Free Mode Host' });
+      const freeUnattended = await emitAck(host, 'host:update-unattended', {
+        enabled: true,
+        password: 'FreeModeUnattended88',
+      });
+      assert.equal(freeUnattended.ok, true);
+
+      const ctrlApprovedP = waitForEvent(ctrl, 'session:approved');
+      const freeAutoConnect = await emitAck(ctrl, 'controller:request-connect', {
+        deviceId: reg.deviceId,
+        secret: 'FreeModeUnattended88',
+        controllerName: 'Friend Mac',
+      });
+      assert.equal(freeAutoConnect.ok, true);
+      const approved = await ctrlApprovedP;
+      assert.equal(approved.tier, 'pro');
+      assert.equal(approved.maxDurationMs, null);
+      ctrl.emit('session:end', { reason: 'done' });
+      await waitForEvent(host, 'session:ended');
+
+      // 5. Re-enable payments & update dynamic pricing (Monthly ₹149, Yearly ₹799) -> reflected on /pricing & Cashfree orders!
+      const enableRes = await (
+        await fetch(`${baseUrl}/api/admin/settings`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${setupRes.token}`,
+          },
+          body: JSON.stringify({
+            billingEnabled: true,
+            monthlyPriceInr: 149,
+            yearlyPriceInr: 799,
+            freeSessionMinutes: 10,
+          }),
+        })
+      ).json();
+      assert.equal(enableRes.ok, true);
+      assert.equal(enableRes.config.billingEnabled, true);
+
+      const pricingHtml = await (await fetch(`${baseUrl}/pricing`)).text();
+      assert.match(pricingHtml, /₹149/);
+      assert.match(pricingHtml, /₹799/);
+
+      const newOrder = await (
+        await fetch(`${baseUrl}/api/billing/create-order`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            planId: 'monthly',
+            customerName: 'Buyer',
+            customerEmail: 'buyer@example.com',
+            customerPhone: '9876543210',
+          }),
+        })
+      ).json();
+      assert.equal(newOrder.ok, true);
+      assert.equal(lastCreatedAmount, 149);
+
+      // 6. Generate a 1-click free Owner comp Pro key.
+      const compRes = await (
+        await fetch(`${baseUrl}/api/admin/comp-license`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${setupRes.token}`,
+          },
+          body: JSON.stringify({ planId: 'yearly', email: 'vip@example.com' }),
+        })
+      ).json();
+      assert.equal(compRes.ok, true);
+      assert.match(compRes.licenseKey, /^DUO1\./);
+      assert.equal(srv.billing.verifyLicenseKey(compRes.licenseKey).valid, true);
+    } finally {
+      host.disconnect();
+      ctrl.disconnect();
+      srv.io.close();
+      await new Promise((resolve) => srv.httpServer.close(resolve));
+    }
+  });
 });

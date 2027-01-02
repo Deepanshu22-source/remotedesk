@@ -146,17 +146,38 @@ function renderPolicyLayout({ title, activePath, supportEmail, bodyHtml }) {
 </html>`;
 }
 
-function registerLegalRoutes(app, env = process.env) {
+function registerLegalRoutes(app, env = process.env, getBillingConfig = null) {
   const supportEmail = String(env.SUPPORT_EMAIL || 'support@duo-remote.app').trim();
   const merchantName = String(env.MERCHANT_LEGAL_NAME || 'Duo Remote Desktop').trim();
 
   app.get('/pricing', (_req, res) => {
+    const cfg = typeof getBillingConfig === 'function' ? getBillingConfig() : null;
+    const plans = Array.isArray(cfg?.plans) ? cfg.plans : [];
+    const monthly = plans.find((p) => p.id === 'monthly') || {
+      priceLabel: '₹199',
+      durationDays: 30,
+    };
+    const yearly = plans.find((p) => p.id === 'yearly') || {
+      priceLabel: '₹1,000',
+      durationDays: 365,
+      badge: 'Save 58%',
+      perMonthLabel: '₹83',
+    };
+    const freeMins = cfg?.freeSessionMinutes ?? 5;
+    const devCount = cfg?.maxDevicesPerLicense ?? 1;
+    const devLabel = devCount === 1 ? '1-Device Pro License' : `${devCount}-Device Pro License`;
+    const freeBanner =
+      cfg && cfg.billingEnabled === false
+        ? `<div style="background:rgba(129,201,149,0.16);border:1px solid #81c995;color:#81c995;padding:12px 16px;border-radius:10px;margin-bottom:16px;font-weight:600;">All Duo Pro features are currently unlocked for free — no payment required right now!</div>`
+        : '';
+
     const html = renderPolicyLayout({
       title: 'Pricing & Plans',
       activePath: '/pricing',
       supportEmail,
       bodyHtml: `
         <h1>Duo Pricing &amp; Plans</h1>
+        ${freeBanner}
         <p><strong>${escapeHtml(merchantName)}</strong> provides secure, consent-based cross-platform remote desktop software for macOS, Windows, Android, and Web browsers.</p>
         <div class="plans">
           <div class="plan-box">
@@ -164,31 +185,31 @@ function registerLegalRoutes(app, env = process.env) {
             <div class="price">₹0</div>
             <ul>
               <li>Share your screen to receive remote support</li>
-              <li>5-minute test remote control sessions</li>
+              <li>${freeMins > 0 ? `${freeMins}-minute test remote control sessions` : 'Remote control sessions included'}</li>
               <li>Explicit one-time PIN consent protection</li>
             </ul>
           </div>
           <div class="plan-box">
             <strong>Duo Pro Monthly</strong>
-            <div class="price">₹199 <span style="font-size:13px;font-weight:400;color:#9aa0a6">/ 30 days</span></div>
+            <div class="price">${escapeHtml(monthly.priceLabel)} <span style="font-size:13px;font-weight:400;color:#9aa0a6">/ ${Number(monthly.durationDays) || 30} days</span></div>
             <ul>
               <li>Unlimited remote session duration</li>
               <li>Unattended remote access to your own computers</li>
               <li>High-speed file transfer &amp; two-way voice</li>
-              <li>1-Device Pro License (transferable anytime)</li>
+              <li>${escapeHtml(devLabel)} (transferable anytime)</li>
             </ul>
-            <a class="btn" href="/checkout?plan=monthly">Subscribe Monthly — ₹199</a>
+            <a class="btn" href="/checkout?plan=monthly">Subscribe Monthly — ${escapeHtml(monthly.priceLabel)}</a>
           </div>
           <div class="plan-box featured">
-            <strong>Duo Pro Yearly (Save 58%)</strong>
-            <div class="price">₹1,000 <span style="font-size:13px;font-weight:400;color:#9aa0a6">/ 365 days</span></div>
+            <strong>Duo Pro Yearly (${escapeHtml(yearly.badge || 'Best Value')})</strong>
+            <div class="price">${escapeHtml(yearly.priceLabel)} <span style="font-size:13px;font-weight:400;color:#9aa0a6">/ ${Number(yearly.durationDays) || 365} days</span></div>
             <ul>
-              <li>All Duo Pro features for a full year (₹83/mo)</li>
+              <li>All Duo Pro features for ${Number(yearly.durationDays) || 365} days (${escapeHtml(yearly.perMonthLabel || '₹83')}/mo)</li>
               <li>Unlimited sessions &amp; unattended access</li>
               <li>File transfer, clipboard sync &amp; two-way voice</li>
-              <li>1-Device Pro License (transferable anytime)</li>
+              <li>${escapeHtml(devLabel)} (transferable anytime)</li>
             </ul>
-            <a class="btn" href="/checkout?plan=yearly">Subscribe Yearly — ₹1,000</a>
+            <a class="btn" href="/checkout?plan=yearly">Subscribe Yearly — ${escapeHtml(yearly.priceLabel)}</a>
           </div>
         </div>
         <p>All prices are listed in Indian Rupees (INR) and fulfilled instantly as digital software licenses upon payment confirmation.</p>

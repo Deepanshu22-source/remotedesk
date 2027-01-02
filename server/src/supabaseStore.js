@@ -11,6 +11,13 @@ const ACTION_TO_RPC = Object.freeze({
   deactivate_device: 'duo_deactivate_device',
   recover_by_email_phone: 'duo_recover_by_email_phone',
   log_session_event: 'duo_log_session_event',
+  get_app_settings: 'duo_get_app_settings',
+  setup_admin_password: 'duo_setup_admin_password',
+  verify_admin_password: 'duo_verify_admin_password',
+  change_admin_password: 'duo_change_admin_password',
+  update_app_settings: 'duo_update_app_settings',
+  admin_overview: 'duo_admin_overview',
+  admin_manage_subscription: 'duo_admin_manage_subscription',
 });
 
 class SupabaseStore {
@@ -144,6 +151,7 @@ class SupabaseStore {
     licenseKey,
     issuedAtMs,
     expiresAtMs,
+    maxDevices = 1,
     checkoutSessionId = '',
   }) {
     return this._invoke('fulfill_paid_order', {
@@ -157,7 +165,7 @@ class SupabaseStore {
       p_license_key: String(licenseKey || ''),
       p_issued_at: new Date(Number(issuedAtMs) || Date.now()).toISOString(),
       p_expires_at: new Date(Number(expiresAtMs) || Date.now()).toISOString(),
-      p_max_devices: 1,
+      p_max_devices: Math.max(1, Math.min(10, Number(maxDevices) || 1)),
       p_checkout_session_id: String(checkoutSessionId || ''),
     });
   }
@@ -229,6 +237,66 @@ class SupabaseStore {
       p_ended: true,
       p_end_reason: String(reason || 'Disconnected'),
     }).catch(() => {});
+  }
+
+  async getAppSettings() {
+    return this._invoke('get_app_settings', {});
+  }
+
+  async setupAdminPassword(password) {
+    return this._invoke('setup_admin_password', {
+      p_password: String(password || ''),
+    });
+  }
+
+  async verifyAdminPassword(password) {
+    return this._invoke('verify_admin_password', {
+      p_password: String(password || ''),
+    });
+  }
+
+  async changeAdminPassword(currentPassword, newPassword) {
+    return this._invoke('change_admin_password', {
+      p_current_password: String(currentPassword || ''),
+      p_new_password: String(newPassword || ''),
+    });
+  }
+
+  async updateAppSettings({
+    adminPassword,
+    billingEnabled,
+    monthlyPriceInr,
+    monthlyDays,
+    yearlyPriceInr,
+    yearlyDays,
+    freeSessionMinutes,
+    maxDevicesPerLicense,
+  }) {
+    return this._invoke('update_app_settings', {
+      p_admin_password: String(adminPassword || ''),
+      p_billing_enabled: Boolean(billingEnabled),
+      p_monthly_price_inr: Number(monthlyPriceInr),
+      p_monthly_days: Number(monthlyDays),
+      p_yearly_price_inr: Number(yearlyPriceInr),
+      p_yearly_days: Number(yearlyDays),
+      p_free_session_minutes: Number(freeSessionMinutes),
+      p_max_devices: Number(maxDevicesPerLicense),
+    });
+  }
+
+  async getAdminOverview(adminPassword, limit = 50) {
+    return this._invoke('admin_overview', {
+      p_admin_password: String(adminPassword || ''),
+      p_limit: Number(limit) || 50,
+    });
+  }
+
+  async adminManageSubscription(adminPassword, subscriptionId, action) {
+    return this._invoke('admin_manage_subscription', {
+      p_admin_password: String(adminPassword || ''),
+      p_subscription_id: String(subscriptionId || ''),
+      p_action: String(action || ''),
+    });
   }
 }
 

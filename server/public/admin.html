@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Duo Admin Panel — Pricing &amp; Payment Control</title>
+  <link rel="icon" type="image/png" href="/icon-192.png" />
+  <style>
+    :root {
+      --bg: #18191c;
+      --surface: #24262b;
+      --surface-2: #1d1f23;
+      --border: #383c44;
+      --text: #e8eaed;
+      --muted: #9aa0a6;
+      --primary: #1a73e8;
+      --primary-hover: #1765cc;
+      --accent: #8ab4f8;
+      --success: #81c995;
+      --success-bg: rgba(129, 201, 149, 0.14);
+      --warning: #fdd663;
+      --warning-bg: rgba(253, 214, 99, 0.14);
+      --danger: #f28b82;
+      --danger-bg: rgba(242, 139, 130, 0.15);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 24px 18px 64px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 22px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-size: 19px;
+      font-weight: 600;
+    }
+    .brand img { border-radius: 8px; }
+    .top-actions { display: flex; align-items: center; gap: 10px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      margin-bottom: 18px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    }
+    .auth-card {
+      max-width: 440px;
+      margin: 48px auto;
+    }
+    h1, h2, h3 { margin-top: 0; }
+    h1 { font-size: 21px; margin-bottom: 6px; }
+    h2 { font-size: 17px; margin-bottom: 6px; }
+    .sub {
+      color: var(--muted);
+      font-size: 13.5px;
+      margin: 0 0 16px;
+      line-height: 1.5;
+    }
+    .field { margin-bottom: 13px; }
+    .field label {
+      display: block;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .field input, .field select {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+    .field input:focus, .field select:focus { border-color: var(--accent); }
+    .btn {
+      border: none;
+      border-radius: 9px;
+      padding: 10px 16px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.14s, transform 0.08s;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-tonal { background: rgba(138, 180, 248, 0.14); color: var(--accent); }
+    .btn-success { background: #1e8e3e; color: #fff; }
+    .btn-danger { background: #d93025; color: #fff; }
+    .btn-sm { padding: 6px 11px; font-size: 12px; border-radius: 7px; }
+    .btn-lg { padding: 13px 20px; font-size: 14.5px; }
+    .btn-block { width: 100%; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .pill.on { background: var(--warning-bg); color: var(--warning); border: 1px solid rgba(253, 214, 99, 0.35); }
+    .pill.off { background: var(--success-bg); color: var(--success); border: 1px solid rgba(129, 201, 149, 0.35); }
+    .master-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .stat-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .stat-label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-val { font-size: 23px; font-weight: 700; margin-top: 4px; color: #fff; }
+    .alert {
+      border-radius: 9px;
+      padding: 10px 13px;
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+    .alert.ok { background: var(--success-bg); color: var(--success); }
+    .alert.err { background: var(--danger-bg); color: var(--danger); }
+    .alert.warn { background: var(--warning-bg); color: var(--warning); }
+    .hidden { display: none !important; }
+    .code-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      background: #141518;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      word-break: break-all;
+      margin: 10px 0;
+    }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; }
+    .status-tag {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .status-tag.active { background: var(--success-bg); color: var(--success); }
+    .status-tag.revoked, .status-tag.expired { background: var(--danger-bg); color: var(--danger); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a href="/" class="brand">
+        <img src="/icon-192.png" width="32" height="32" alt="Duo" />
+        <span>Duo Admin Panel</span>
+      </a>
+      <div class="top-actions">
+        <a href="/" class="btn btn-tonal btn-sm">Open Duo Hub</a>
+        <a href="/pricing" class="btn btn-tonal btn-sm">View Pricing Page</a>
+        <button id="btnAdminLogout" type="button" class="btn btn-tonal btn-sm hidden">Sign Out</button>
+      </div>
+    </header>
+
+    <!-- FIRST-TIME PASSWORD SETUP / LOGIN -->
+    <section id="adminAuthCard" class="card auth-card">
+      <h1 id="authTitle">Duo Admin Sign In</h1>
+      <p id="authSubtitle" class="sub">Enter your admin password to manage payment mode, pricing, and subscriptions.</p>
+      <div id="authAlert" class="alert err hidden"></div>
+
+      <form id="adminAuthForm">
+        <div class="field">
+          <label for="adminPwInput" id="lblAdminPw">Admin Password</label>
+          <input id="adminPwInput" type="password" minlength="8" placeholder="Minimum 8 characters" required />
+        </div>
+        <div id="confirmPwGroup" class="field hidden">
+          <label for="adminPwConfirm">Confirm Admin Password</label>
+          <input id="adminPwConfirm" type="password" minlength="8" placeholder="Re-enter password" />
+        </div>
+        <button id="btnAuthSubmit" type="submit" class="btn btn-primary btn-block btn-lg">Sign In</button>
+      </form>
+    </section>
+
+    <!-- MAIN ADMIN DASHBOARD -->
+    <main id="adminDashboard" class="hidden">
+      <div id="dashToast" class="alert ok hidden"></div>
+
+      <!-- 1. ONE-CLICK PAYMENT MASTER SWITCH -->
+      <section class="card">
+        <div class="master-row">
+          <div style="max-width:580px;">
+            <div style="margin-bottom:8px;">
+              <span id="masterStatusPill" class="pill on">PAYMENTS &amp; PAYWALL ACTIVE</span>
+            </div>
+            <h1 id="masterHeading" style="margin-bottom:6px;">In-App Subscription &amp; Payment Gate</h1>
+            <p id="masterDesc" class="sub" style="margin-bottom:0;">
+              Turn payments OFF in one click to hide the subscription popup completely and give everyone 100% free unlimited access (great while waiting for Cashfree KYC on 4th Jan). Turn it back ON anytime in one click.
+            </p>
+          </div>
+          <div>
+            <button id="btnToggleBillingMaster" type="button" class="btn btn-danger btn-lg">
+              Remove Payment (100% Free Mode)
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- LIVE STATS -->
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">Online Hosts</div>
+          <div id="statOnlineHosts" class="stat-val">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Live Sessions</div>
+          <div id="statLiveSessions" class="stat-val">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Active Pro Passes</div>
+          <div id="statActiveSubs" class="stat-val">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Paid Orders</div>
+          <div id="statPaidOrders" class="stat-val">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Total Revenue</div>
+          <div id="statRevenue" class="stat-val">₹0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Total Sessions</div>
+          <div id="statTotalSessions" class="stat-val">0</div>
+        </div>
+      </div>
+
+      <!-- 2. DYNAMIC PRICING & PLAN LIMITS -->
+      <section class="card">
+        <h2>Pricing &amp; Session Limits</h2>
+        <p class="sub">Changes save to Supabase Postgres and update the Desktop popup, Web popup, Cashfree checkout, and Pricing page immediately — no app rebuild needed.</p>
+        <form id="pricingForm">
+          <div class="grid-3">
+            <div class="field">
+              <label for="inpMonthlyPrice">Monthly Price (₹ INR)</label>
+              <input id="inpMonthlyPrice" type="number" min="1" max="500000" required />
+            </div>
+            <div class="field">
+              <label for="inpMonthlyDays">Monthly Duration (Days)</label>
+              <input id="inpMonthlyDays" type="number" min="1" max="3650" required />
+            </div>
+            <div class="field">
+              <label for="inpFreeMins">Free Test Limit (Minutes, 0 = Unlimited)</label>
+              <input id="inpFreeMins" type="number" min="0" max="1440" required />
+            </div>
+            <div class="field">
+              <label for="inpYearlyPrice">Yearly Price (₹ INR)</label>
+              <input id="inpYearlyPrice" type="number" min="1" max="1000000" required />
+            </div>
+            <div class="field">
+              <label for="inpYearlyDays">Yearly Duration (Days)</label>
+              <input id="inpYearlyDays" type="number" min="1" max="3650" required />
+            </div>
+            <div class="field">
+              <label for="inpMaxDevices">Max Devices per License</label>
+              <input id="inpMaxDevices" type="number" min="1" max="10" required />
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+            <button id="btnSavePricing" type="submit" class="btn btn-primary">Save Pricing &amp; Limits</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 3. GENERATE FREE OWNER / VIP PRO LICENSE KEY -->
+      <section class="card">
+        <h2>Generate Free Duo Pro Key (Owner / Friend VIP Pass)</h2>
+        <p class="sub">Create a genuine signed Duo Pro License Key without paying through Cashfree.</p>
+        <form id="compForm" class="grid-3" style="align-items:end;">
+          <div class="field" style="margin:0;">
+            <label for="compPlan">Plan Duration</label>
+            <select id="compPlan">
+              <option value="yearly">Yearly Pro Pass</option>
+              <option value="monthly">Monthly Pro Pass</option>
+            </select>
+          </div>
+          <div class="field" style="margin:0;">
+            <label for="compEmail">Label / Email (optional)</label>
+            <input id="compEmail" type="email" placeholder="friend@example.com" />
+          </div>
+          <div>
+            <button type="submit" class="btn btn-tonal btn-block" style="padding:10.5px 16px;">Generate Free Pro Key</button>
+          </div>
+        </form>
+        <div id="compResultWrap" class="hidden" style="margin-top:12px;">
+          <div id="compKeyText" class="code-box"></div>
+          <button id="btnCopyCompKey" type="button" class="btn btn-primary btn-sm">Copy Generated Key</button>
+        </div>
+      </section>
+
+      <!-- 4. SUBSCRIPTIONS & DEVICE LOCKS TABLE -->
+      <section class="card">
+        <div class="master-row" style="margin-bottom:12px;">
+          <div>
+            <h2 style="margin-bottom:2px;">Subscriptions &amp; Device Locks</h2>
+            <p class="sub" style="margin:0;">Reset a customer's 1-device lock or revoke/restore any pass in one click.</p>
+          </div>
+          <button id="btnRefreshSubs" type="button" class="btn btn-tonal btn-sm">Refresh</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Customer / Order</th>
+                <th>Plan</th>
+                <th>Status</th>
+                <th>Bound Device</th>
+                <th>Expires</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="subsTableBody">
+              <tr><td colspan="6" style="color:#9aa0a6;">No subscriptions yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/admin.js"></script>
+</body>
+</html>

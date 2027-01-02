@@ -222,21 +222,21 @@
       <div id="mobSubUpgradeBox">
         <div class="sub-plan-grid">
           <button id="btnMobPlanMonthly" type="button" class="sub-plan-btn" data-plan="monthly">
-            <span class="sub-tag">30-Day Pass</span>
+            <span id="mobMonthlyTag" class="sub-tag">30-Day Pass</span>
             <div class="sub-name">Monthly</div>
-            <div class="sub-price">₹199 <span>/ mo</span></div>
+            <div class="sub-price"><span id="mobMonthlyPrice">₹199</span> <span>/ mo</span></div>
           </button>
           <button id="btnMobPlanYearly" type="button" class="sub-plan-btn selected" data-plan="yearly">
-            <span class="sub-tag save">Save 58%</span>
+            <span id="mobYearlyTag" class="sub-tag save">Save 58%</span>
             <div class="sub-name">Yearly</div>
-            <div class="sub-price">₹1,000 <span>/ yr</span></div>
+            <div class="sub-price"><span id="mobYearlyPrice">₹1,000</span> <span>/ yr</span></div>
           </button>
         </div>
 
         <ul class="sub-perks">
-          <li>Unlimited remote session duration (removes 5-min limit)</li>
+          <li>Unlimited remote session duration (removes free limit)</li>
           <li>Unattended remote access, file transfer &amp; two-way voice</li>
-          <li>1-Device Pro License (transferable anytime via Deactivate)</li>
+          <li id="mobDevicePerk">1-Device Pro License (transferable anytime via Deactivate)</li>
         </ul>
 
         <button id="btnMobSubscribeNow" type="button" class="btn btn-primary btn-block">

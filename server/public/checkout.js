@@ -8,6 +8,8 @@
   let selectedPlan = params.get('plan') === 'monthly' ? 'monthly' : 'yearly';
   let gatewayMode = 'production';
   let gatewayConfigured = true;
+  let billingEnabled = true;
+  let planPrices = { monthly: '₹199', yearly: '₹1,000' };
 
   function showAlert(msg, kind = 'err') {
     const el = $('checkoutAlert');
@@ -24,8 +26,11 @@
   function updatePlanUI() {
     $('optMonthly').classList.toggle('selected', selectedPlan === 'monthly');
     $('optYearly').classList.toggle('selected', selectedPlan === 'yearly');
-    const amountLabel = selectedPlan === 'monthly' ? '₹199' : '₹1,000';
-    $('btnPayNow').textContent = `Pay ${amountLabel} with UPI / Card`;
+    const amountLabel = selectedPlan === 'monthly' ? planPrices.monthly : planPrices.yearly;
+    $('btnPayNow').disabled = !billingEnabled;
+    $('btnPayNow').textContent = billingEnabled
+      ? `Pay ${amountLabel} with UPI / Card`
+      : 'All Features Currently Free — No Payment Needed';
   }
 
   function showIssuedLicense(data) {
@@ -154,8 +159,28 @@
       if (!cfg) return;
       gatewayMode = cfg.mode || 'production';
       gatewayConfigured = Boolean(cfg.configured);
+      billingEnabled = cfg.billingEnabled !== false;
+      const monthly = (cfg.plans || []).find((p) => p.id === 'monthly');
+      const yearly = (cfg.plans || []).find((p) => p.id === 'yearly');
+      if (monthly) {
+        planPrices.monthly = monthly.priceLabel || `₹${monthly.amountInr}`;
+        if ($('coMonthlyPrice')) $('coMonthlyPrice').textContent = planPrices.monthly;
+        if ($('coMonthlyBadge')) $('coMonthlyBadge').textContent = monthly.badge || `${monthly.durationDays}-Day Pass`;
+        if ($('coMonthlyNote')) $('coMonthlyNote').textContent = `One-time ${monthly.durationDays}-day pass · No auto-debit`;
+      }
+      if (yearly) {
+        planPrices.yearly = yearly.priceLabel || `₹${yearly.amountInr}`;
+        if ($('coYearlyPrice')) $('coYearlyPrice').textContent = planPrices.yearly;
+        if ($('coYearlyBadge')) $('coYearlyBadge').textContent = yearly.badge || 'Best Value';
+        if ($('coYearlyNote')) $('coYearlyNote').textContent = `Just ${yearly.perMonthLabel || '₹83'}/month · Full ${yearly.durationDays} days`;
+      }
+      updatePlanUI();
       const notice = $('gatewayNotice');
-      if (!gatewayConfigured) {
+      if (!billingEnabled) {
+        notice.className = 'alert ok';
+        notice.textContent = 'All Duo Pro features are currently unlocked for free — no payment is required right now!';
+        notice.classList.remove('hidden');
+      } else if (!gatewayConfigured) {
         notice.textContent =
           'Payment gateway setup pending: Set CASHFREE_APP_ID and CASHFREE_SECRET_KEY on your Render server to accept live UPI & Card payments.';
         notice.classList.remove('hidden');

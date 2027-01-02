@@ -20,6 +20,17 @@
   let selectedSubPlan = 'yearly';
   let activeCheckoutSessionId = '';
   let didShowStartupSubPopup = false;
+  let billingConfig = {
+    loaded: false,
+    billingEnabled: true,
+    monthlyLabel: '₹199',
+    monthlyBadge: '30-Day Pass',
+    yearlyLabel: '₹1,000',
+    yearlyBadge: 'Save 58%',
+    yearlyMeta: 'Just ₹83/mo · 365 Days',
+    freeSessionMinutes: 5,
+    maxDevicesPerLicense: 1,
+  };
   let subscriptionState = {
     isPro: false,
     planId: '',
@@ -28,6 +39,47 @@
     daysRemaining: 0,
     licenseKey: '',
   };
+
+  function hasProAccess() {
+    return Boolean(!billingConfig.billingEnabled || subscriptionState.isPro);
+  }
+
+  function applyBillingPublicConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    billingConfig.loaded = true;
+    billingConfig.billingEnabled = cfg.billingEnabled !== false;
+    billingConfig.freeSessionMinutes = Number(cfg.freeSessionMinutes ?? 5);
+    billingConfig.maxDevicesPerLicense = Number(cfg.maxDevicesPerLicense || 1);
+    const monthly = (cfg.plans || []).find((p) => p.id === 'monthly');
+    const yearly = (cfg.plans || []).find((p) => p.id === 'yearly');
+    if (monthly) {
+      billingConfig.monthlyLabel = monthly.priceLabel || `₹${monthly.amountInr}`;
+      billingConfig.monthlyBadge = monthly.badge || `${monthly.durationDays}-Day Pass`;
+    }
+    if (yearly) {
+      billingConfig.yearlyLabel = yearly.priceLabel || `₹${yearly.amountInr}`;
+      billingConfig.yearlyBadge = yearly.badge || 'Best Value';
+      billingConfig.yearlyMeta = `Just ${yearly.perMonthLabel || '₹83'}/mo · ${yearly.durationDays || 365} Days`;
+    }
+    if (!billingConfig.billingEnabled) {
+      $('subscriptionModal')?.classList.add('hidden');
+    }
+    renderSubscriptionUI();
+  }
+
+  async function refreshBillingConfigFromServer() {
+    const baseUrl = String(settings?.signalingUrl || '').replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(baseUrl)) return;
+    try {
+      const res = await fetch(`${baseUrl}/api/billing/plans`);
+      if (res.ok) {
+        const cfg = await res.json();
+        applyBillingPublicConfig(cfg);
+      }
+    } catch {
+      // ignore offline error
+    }
+  }
 
   function parseLicensePreview(rawKey) {
     if (typeof rawKey !== 'string' || !rawKey.startsWith('DUO1.')) return null;
@@ -56,20 +108,40 @@
   function renderSubscriptionUI() {
     const pill = $('btnPlanBadge');
     if (pill) {
-      if (subscriptionState.isPro) {
-        pill.className = 'plan-pill pro';
-        pill.textContent = `PRO · ${subscriptionState.daysRemaining}d`;
+      if (!billingConfig.billingEnabled) {
+        pill.classList.add('hidden');
       } else {
-        pill.className = 'plan-pill free';
-        pill.textContent = 'Free · Upgrade';
+        pill.classList.remove('hidden');
+        if (subscriptionState.isPro) {
+          pill.className = 'plan-pill pro';
+          pill.textContent = `PRO · ${subscriptionState.daysRemaining}d`;
+        } else {
+          pill.className = 'plan-pill free';
+          pill.textContent = 'Free · Upgrade';
+        }
       }
+    }
+
+    if ($('subMonthlyTag')) $('subMonthlyTag').textContent = billingConfig.monthlyBadge;
+    if ($('subMonthlyPrice')) $('subMonthlyPrice').textContent = billingConfig.monthlyLabel;
+    if ($('subYearlyTag')) $('subYearlyTag').textContent = billingConfig.yearlyBadge;
+    if ($('subYearlyPrice')) $('subYearlyPrice').textContent = billingConfig.yearlyLabel;
+    if ($('subYearlyMeta')) $('subYearlyMeta').textContent = billingConfig.yearlyMeta;
+    if ($('subDeviceLimitPerk')) {
+      const d = billingConfig.maxDevicesPerLicense || 1;
+      $('subDeviceLimitPerk').innerHTML = `<strong>${d === 1 ? '1-Device' : `${d}-Device`} Pro Lock</strong> (transferable anytime via <em>Deactivate This Device</em>)`;
     }
 
     const sTitle = $('lblSettingsPlanTitle');
     const sDesc = $('lblSettingsPlanDesc');
     const sBtn = $('btnSettingsOpenSubModal');
     if (sTitle && sDesc && sBtn) {
-      if (subscriptionState.isPro) {
+      if (!billingConfig.billingEnabled) {
+        sTitle.textContent = 'Duo — All Features Free';
+        sDesc.textContent = 'Unlimited remote sessions, unattended access, file transfer & two-way voice are currently free for all users.';
+        sBtn.classList.add('hidden');
+      } else if (subscriptionState.isPro) {
+        sBtn.classList.remove('hidden');
         const expText = subscriptionState.expiresAt
           ? new Date(subscriptionState.expiresAt).toLocaleDateString()
           : '';
@@ -78,8 +150,10 @@
         sBtn.textContent = 'Manage License';
         sBtn.className = 'btn btn-tonal btn-sm';
       } else {
+        sBtn.classList.remove('hidden');
         sTitle.textContent = 'Duo Free Plan';
-        sDesc.textContent = 'Includes screen sharing and 5-minute test control sessions. Upgrade for unlimited sessions, unattended access, file transfer & voice.';
+        const mins = billingConfig.freeSessionMinutes;
+        sDesc.textContent = `Includes screen sharing${mins > 0 ? ` and ${mins}-minute test control sessions` : ''}. Upgrade for unlimited sessions, unattended access, file transfer & voice.`;
         sBtn.textContent = 'Upgrade to Pro';
         sBtn.className = 'btn btn-primary btn-sm';
       }
@@ -94,7 +168,8 @@
         const expStr = subscriptionState.expiresAt
           ? new Date(subscriptionState.expiresAt).toLocaleDateString()
           : '';
-        $('subActiveExpiry').textContent = `Active until ${expStr} (${subscriptionState.daysRemaining} days remaining) · Locked to this device (1/1). Click "Deactivate This Device" below to move your license to another computer.`;
+        const dMax = billingConfig.maxDevicesPerLicense || 1;
+        $('subActiveExpiry').textContent = `Active until ${expStr} (${subscriptionState.daysRemaining} days remaining) · Locked to this device (1/${dMax}). Click "Deactivate This Device" below to move your license to another computer.`;
       }
       if ($('subActiveKeyPreview')) {
         $('subActiveKeyPreview').textContent = subscriptionState.licenseKey;
@@ -103,7 +178,11 @@
     } else {
       if ($('subModalTitle')) $('subModalTitle').textContent = 'Upgrade to Duo Pro';
       if ($('btnContinueFree')) {
-        $('btnContinueFree').textContent = 'Continue with Free Plan (Share Screen + 5-Min Test)';
+        const mins = billingConfig.freeSessionMinutes;
+        $('btnContinueFree').textContent =
+          mins > 0
+            ? `Continue with Free Plan (Share Screen + ${mins}-Min Test)`
+            : 'Continue with Free Plan';
       }
     }
 
@@ -113,8 +192,8 @@
     if (subBtn) {
       subBtn.textContent =
         selectedSubPlan === 'monthly'
-          ? 'Subscribe with UPI / Card — ₹199 / month'
-          : 'Subscribe with UPI / Card — ₹1,000 / year';
+          ? `Subscribe with UPI / Card — ${billingConfig.monthlyLabel} / month`
+          : `Subscribe with UPI / Card — ${billingConfig.yearlyLabel} / year`;
     }
   }
 
@@ -132,6 +211,7 @@
   }
 
   function openSubscriptionModal(reasonText = '') {
+    if (!billingConfig.billingEnabled) return;
     const modal = $('subscriptionModal');
     if (!modal) return;
     const reasonEl = $('subModalReason');
@@ -816,6 +896,7 @@
       if (activeCheckoutSessionId) {
         socket.emit('billing:watch-checkout', { checkoutSessionId: activeCheckoutSessionId });
       }
+      refreshBillingConfigFromServer().catch(() => {});
       verifySavedLicenseWithServer().catch(() => {});
       if (!appInfo?.isSmoke && !didAutoStartHosting && settings?.autoStartHosting === 'true' && !hostSession?.getState().isHosting) {
         didAutoStartHosting = true;
@@ -870,6 +951,9 @@
       setServerStatus(false, 'Offline');
       const el = $('turnRelayStatusHint');
       if (el) el.textContent = 'Relay status: Offline';
+    });
+    socket.on('billing:config-updated', (cfg) => {
+      applyBillingPublicConfig(cfg);
     });
     socket.on('billing:activated', async (data) => {
       if (data?.licenseKey) {
@@ -1281,9 +1365,9 @@
     $('btnSaveUnattended').addEventListener('click', async () => {
       const enabled = $('chkUnattendedEnabled').checked;
       const password = $('inputUnattendedPassword').value;
-      if (enabled && !subscriptionState.isPro) {
+      if (enabled && !hasProAccess()) {
         $('chkUnattendedEnabled').checked = false;
-        openSubscriptionModal('Unattended remote access is a Duo Pro feature (₹199/month or ₹1,000/year).');
+        openSubscriptionModal(`Unattended remote access is a Duo Pro feature (${billingConfig.monthlyLabel}/month or ${billingConfig.yearlyLabel}/year).`);
         return;
       }
       if (enabled && password.length < 8) {
@@ -1369,8 +1453,8 @@
       e.preventDefault();
       const deviceId = $('inputTargetId').value.trim();
       const secret = $('inputTargetPin').value.trim();
-      if (secret && !/^\d{6}$/.test(secret) && !subscriptionState.isPro) {
-        openSubscriptionModal('Connecting with an unattended password requires Duo Pro (6-digit one-time PIN support sessions include a 5-minute free test).');
+      if (secret && !/^\d{6}$/.test(secret) && !hasProAccess()) {
+        openSubscriptionModal('Connecting with an unattended password requires Duo Pro (6-digit one-time PIN support sessions include a free test).');
         return;
       }
       const msg = $('controllerStatusMessage');
@@ -1437,8 +1521,8 @@
     $('btnToggleAudio').addEventListener('click', () => controllerSession.toggleAudioMute());
     $('btnStageFabSpeaker')?.addEventListener('click', () => controllerSession.toggleAudioMute());
     const handleControllerMicToggle = async () => {
-      if (!controllerSession.getState().micEnabled && !subscriptionState.isPro) {
-        openSubscriptionModal('Two-way voice microphone is a Duo Pro feature (₹199/month or ₹1,000/year).');
+      if (!controllerSession.getState().micEnabled && !hasProAccess()) {
+        openSubscriptionModal(`Two-way voice microphone is a Duo Pro feature (${billingConfig.monthlyLabel}/month or ${billingConfig.yearlyLabel}/year).`);
         return;
       }
       const res = await controllerSession.toggleMic();
@@ -1462,8 +1546,8 @@
     });
 
     $('btnSendFile').addEventListener('click', () => {
-      if (!subscriptionState.isPro) {
-        openSubscriptionModal('File transfer is a Duo Pro feature (₹199/month or ₹1,000/year).');
+      if (!hasProAccess()) {
+        openSubscriptionModal(`File transfer is a Duo Pro feature (${billingConfig.monthlyLabel}/month or ${billingConfig.yearlyLabel}/year).`);
         return;
       }
       $('controllerFileInput').click();
@@ -1488,8 +1572,8 @@
       vp.classList.remove('drop-active');
       if (controllerSession.getState().sessionActive && e.dataTransfer?.files?.length) {
         e.preventDefault();
-        if (!subscriptionState.isPro) {
-          openSubscriptionModal('File transfer is a Duo Pro feature (₹199/month or ₹1,000/year).');
+        if (!hasProAccess()) {
+          openSubscriptionModal(`File transfer is a Duo Pro feature (${billingConfig.monthlyLabel}/month or ${billingConfig.yearlyLabel}/year).`);
           return;
         }
         $('remoteStage').classList.add('drawer-open');
@@ -1750,7 +1834,7 @@
           msg.textContent = `Session ended: ${payload.reason}`;
           msg.classList.remove('hidden');
           $('stageStats').textContent = '— FPS · — ms';
-          if (payload?.code === 'FREE_LIMIT_REACHED' && !subscriptionState.isPro) {
+          if (payload?.code === 'FREE_LIMIT_REACHED' && !hasProAccess()) {
             openSubscriptionModal(payload.reason);
           }
         } else if (eventName === 'stats') {
@@ -1838,9 +1922,10 @@
 
     connectSignaling(settings.signalingUrl);
     if (!appInfo.isSmoke) {
-      verifySavedLicenseWithServer().finally(() => {
+      Promise.all([refreshBillingConfigFromServer(), verifySavedLicenseWithServer()]).finally(() => {
         if (
           !didShowStartupSubPopup &&
+          billingConfig.billingEnabled &&
           !subscriptionState.isPro &&
           $('approvalModal')?.classList.contains('hidden') &&
           $('macPermModal')?.classList.contains('hidden')

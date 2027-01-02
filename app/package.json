@@ -1,6 +1,6 @@
 {
   "name": "remotedesk-app",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "description": "Consent-based cross-platform remote desktop app built with Electron, WebRTC, and nut-js",
   "main": "src/main/main.js",
   "scripts": {
