@@ -427,11 +427,22 @@
       access: ['navAccess', 'viewAccess'],
       support: ['navSupport', 'viewSupport'],
       settings: ['navSettings', 'viewSettings'],
+      guide: ['navGuide', 'viewGuide'],
     };
     for (const [key, [navId, pageId]] of Object.entries(views)) {
       const active = key === viewName;
-      $(navId).classList.toggle('active', active);
-      $(pageId).classList.toggle('active', active);
+      $(navId)?.classList.toggle('active', active);
+      $(pageId)?.classList.toggle('active', active);
+    }
+  }
+
+  function syncGuideUrls(rawBaseUrl) {
+    const clean = String(rawBaseUrl || 'https://remotedesk-signal-server.onrender.com').replace(/\/+$/, '');
+    if ($('deskGuideMacCmd')) {
+      $('deskGuideMacCmd').textContent = `curl -fsSL ${clean}/install.sh | bash`;
+    }
+    if ($('deskGuideWinCmd')) {
+      $('deskGuideWinCmd').textContent = `irm ${clean}/install.ps1 | iex`;
     }
   }
 
@@ -1140,6 +1151,65 @@
     $('navAccess').addEventListener('click', () => switchView('access'));
     $('navSupport').addEventListener('click', () => switchView('support'));
     $('navSettings').addEventListener('click', () => switchView('settings'));
+    $('navGuide')?.addEventListener('click', () => switchView('guide'));
+    $('btnOpenGuideInline')?.addEventListener('click', () => switchView('guide'));
+
+    // Built-in Install Guide copy & browser buttons
+    $('viewGuide')?.addEventListener('click', (e) => {
+      const copyBtn = e.target.closest('button[data-guide-copy]');
+      if (!copyBtn) return;
+      const targetEl = $(copyBtn.getAttribute('data-guide-copy'));
+      if (!targetEl) return;
+      navigator.clipboard.writeText(targetEl.textContent.trim()).catch(() => {});
+      const prev = copyBtn.textContent;
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => {
+        copyBtn.textContent = prev;
+      }, 1500);
+    });
+    const flashBtnText = (btn, msg = 'Copied!') => {
+      if (!btn) return;
+      const prev = btn.textContent;
+      btn.textContent = msg;
+      setTimeout(() => {
+        btn.textContent = prev;
+      }, 1600);
+    };
+    $('btnCopyGuideLink')?.addEventListener('click', (e) => {
+      const base = String(settings?.signalingUrl || 'https://remotedesk-signal-server.onrender.com').replace(/\/+$/, '');
+      navigator.clipboard.writeText(`${base}/guide`).catch(() => {});
+      flashBtnText(e.currentTarget, 'Copied Guide Link!');
+    });
+    $('btnOpenGuideWeb')?.addEventListener('click', () => {
+      const base = String(settings?.signalingUrl || 'https://remotedesk-signal-server.onrender.com').replace(/\/+$/, '');
+      window.remoteDesk.openExternalUrl(`${base}/guide`);
+    });
+    $('btnCopyFriendMac')?.addEventListener('click', (e) => {
+      const base = String(settings?.signalingUrl || 'https://remotedesk-signal-server.onrender.com').replace(/\/+$/, '');
+      const text = [
+        'Install Duo on your Mac (takes 15 seconds):',
+        '1. Press Cmd + Space, type Terminal, and press Enter.',
+        '2. Paste this command and press Enter:',
+        `curl -fsSL ${base}/install.sh | bash`,
+        '3. Allow Screen Recording & Accessibility, click "Generate Code" in Duo, and send me your 9-digit Access ID and 6-digit PIN.',
+        `Full guide: ${base}/guide`,
+      ].join('\n');
+      navigator.clipboard.writeText(text).catch(() => {});
+      flashBtnText(e.currentTarget, 'Copied Mac Steps!');
+    });
+    $('btnCopyFriendWin')?.addEventListener('click', (e) => {
+      const base = String(settings?.signalingUrl || 'https://remotedesk-signal-server.onrender.com').replace(/\/+$/, '');
+      const text = [
+        'Install Duo on your Windows PC (takes 15 seconds):',
+        '1. Press Win + X and click Terminal (or PowerShell).',
+        '2. Paste this command and press Enter:',
+        `irm ${base}/install.ps1 | iex`,
+        '3. Once Duo opens, click "Generate Code" and send me your 9-digit Access ID and 6-digit PIN.',
+        `Full guide: ${base}/guide`,
+      ].join('\n');
+      navigator.clipboard.writeText(text).catch(() => {});
+      flashBtnText(e.currentTarget, 'Copied Windows Steps!');
+    });
 
     // Source Picker Modal
     $('btnChangeSource').addEventListener('click', () => {
@@ -1623,6 +1693,7 @@
       });
       $('inputControllerName').value = settings.displayName;
       $('accessDeviceName').textContent = settings.displayName;
+      syncGuideUrls(settings.signalingUrl);
       if (settings.signalingUrl !== prevUrl) {
         if (hostSession.getState().isHosting) await hostSession.stopHosting();
         connectSignaling(settings.signalingUrl);
@@ -1886,6 +1957,7 @@
     }
 
     bindUI();
+    syncGuideUrls(settings.signalingUrl);
     renderSubscriptionUI();
     renderSavedDevices();
     updateHostUI();

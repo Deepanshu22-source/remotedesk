@@ -7,8 +7,9 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function renderPolicyLayout({ title, activePath, supportEmail, bodyHtml }) {
+function renderPolicyLayout({ title, activePath, supportEmail, bodyHtml, extraScript = '' }) {
   const nav = [
+    ['/guide', 'Install Guide'],
     ['/pricing', 'Pricing'],
     ['/terms', 'Terms & Conditions'],
     ['/privacy', 'Privacy Policy'],
@@ -106,7 +107,7 @@ function renderPolicyLayout({ title, activePath, supportEmail, bodyHtml }) {
     }
     .plan-box.featured { border-color: var(--accent); }
     .price { font-size: 26px; font-weight: 700; color: #fff; margin: 6px 0; }
-    .btn {
+      .btn {
       display: inline-block;
       margin-top: 10px;
       padding: 9px 16px;
@@ -116,6 +117,53 @@ function renderPolicyLayout({ title, activePath, supportEmail, bodyHtml }) {
       border-radius: 8px;
       font-size: 13.5px;
       font-weight: 500;
+      border: none;
+      cursor: pointer;
+    }
+    .cmd-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #17181b;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      margin: 10px 0 14px;
+    }
+    .cmd-box code, .share-pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12.5px;
+      color: #e8eaed;
+      word-break: break-all;
+    }
+    .share-pre {
+      background: #17181b;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 12px;
+      white-space: pre-wrap;
+      margin: 8px 0;
+    }
+    .copy-chip {
+      flex-shrink: 0;
+      background: rgba(138, 180, 248, 0.16);
+      color: var(--accent);
+      border: 1px solid rgba(138, 180, 248, 0.3);
+      border-radius: 7px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tip-callout {
+      background: rgba(138, 180, 248, 0.1);
+      border-left: 3px solid var(--accent);
+      padding: 11px 14px;
+      border-radius: 8px;
+      margin: 14px 0;
+      font-size: 13.5px;
+      color: #d2d6dc;
     }
     footer {
       margin-top: 26px;
@@ -142,6 +190,7 @@ function renderPolicyLayout({ title, activePath, supportEmail, bodyHtml }) {
       Contact Support: <a href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a> · <a href="/">Back to Duo App</a>
     </footer>
   </div>
+  ${extraScript}
 </body>
 </html>`;
 }
@@ -149,6 +198,115 @@ function renderPolicyLayout({ title, activePath, supportEmail, bodyHtml }) {
 function registerLegalRoutes(app, env = process.env, getBillingConfig = null) {
   const supportEmail = String(env.SUPPORT_EMAIL || 'support@duo-remote.app').trim();
   const merchantName = String(env.MERCHANT_LEGAL_NAME || 'Duo Remote Desktop').trim();
+
+  app.get('/guide', (req, res) => {
+    const rawFwdHost = req.headers['x-forwarded-host'];
+    const fwdHost =
+      typeof rawFwdHost === 'string' && rawFwdHost.trim() ? rawFwdHost.split(',')[0].trim() : '';
+    const hostHeader = fwdHost || req.get('host') || 'remotedesk-signal-server.onrender.com';
+    const rawFwdProto = req.headers['x-forwarded-proto'];
+    const fwdProto = typeof rawFwdProto === 'string' ? rawFwdProto.split(',')[0].trim() : '';
+    const protocol = fwdProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
+    const baseUrl = `${protocol}://${hostHeader}`;
+
+    const html = renderPolicyLayout({
+      title: 'Installation Guide (macOS & Windows)',
+      activePath: '/guide',
+      supportEmail,
+      extraScript: '<script src="/guide.js"></script>',
+      bodyHtml: `
+        <h1>Duo Installation &amp; Setup Guide (macOS &amp; Windows)</h1>
+        <p>Follow the steps below to install <strong>Duo</strong> on any Mac or Windows PC in under 30 seconds, grant screen-sharing permissions, and start your first remote session.</p>
+
+        <h2>Part 1 — Install Duo on macOS</h2>
+        <div class="tip-callout">
+          <strong>Fastest Method (Recommended):</strong> The 1-line Terminal installer automatically verifies the SHA-256 checksum, installs Duo to <code>/Applications</code>, skips the macOS <em>"Move to Trash / Cancel"</em> Gatekeeper popup, and opens Duo.
+        </div>
+        <p><strong>Option A — 1-Line Terminal Auto-Install (15 Seconds):</strong></p>
+        <ol>
+          <li>Press <strong>Cmd (⌘) + Space</strong>, type <strong>Terminal</strong>, and press <strong>Enter</strong>.</li>
+          <li>Copy and paste this command into Terminal and press <strong>Enter</strong>:</li>
+        </ol>
+        <div class="cmd-box">
+          <code id="guideMacCmd">curl -fsSL ${escapeHtml(baseUrl)}/install.sh | bash</code>
+          <button type="button" class="copy-chip" data-copy-target="guideMacCmd">Copy</button>
+        </div>
+
+        <p><strong>Option B — Standard <code>.dmg</code> Download:</strong></p>
+        <ol>
+          <li>Download <a style="color:#8ab4f8" href="/mac"><strong>Duo for macOS (.dmg)</strong></a> and double-click the file.</li>
+          <li><strong>Drag Duo into the Applications folder</strong> (do not open it directly from inside the DMG window).</li>
+          <li>If macOS shows <em>"Move to Trash / Cancel"</em> or <em>"Duo.app Not Opened"</em>: click <strong>Cancel</strong>, open <strong>Terminal</strong>, and run once:</li>
+        </ol>
+        <div class="cmd-box">
+          <code id="guideMacFix">xattr -cr /Applications/Duo.app &amp;&amp; open -a Duo</code>
+          <button type="button" class="copy-chip" data-copy-target="guideMacFix">Copy</button>
+        </div>
+
+        <p><strong>First-Time macOS Permissions (When Sharing Your Mac Screen):</strong></p>
+        <ul>
+          <li><strong>Screen Recording:</strong> Click <strong>Screen Recording</strong> (or <strong>Re-Authorize</strong>) on Duo's top banner → turn <strong>Duo</strong> ON in <em>System Settings → Privacy &amp; Security → Screen Recording</em> → click <strong>Restart App</strong>.</li>
+          <li><strong>Accessibility</strong> <em>(for remote mouse/keyboard control)</em>: Click <strong>Accessibility</strong> on Duo's top banner → turn <strong>Duo</strong> ON in <em>System Settings → Privacy &amp; Security → Accessibility</em>.</li>
+        </ul>
+
+        <hr style="border:0;border-top:1px solid #3c4043;margin:26px 0;" />
+
+        <h2>Part 2 — Install Duo on Windows 10 &amp; Windows 11</h2>
+        <div class="tip-callout">
+          <strong>Fastest Method (Recommended):</strong> The 1-line PowerShell command verifies the SHA-256 checksum, unblocks SmartScreen, installs Duo, and launches it automatically.
+        </div>
+        <p><strong>Option A — 1-Line PowerShell Auto-Install (15 Seconds):</strong></p>
+        <ol>
+          <li>Right-click the <strong>Start button</strong> (or press <strong>Win + X</strong>) and click <strong>Terminal</strong> (or <strong>PowerShell</strong>).</li>
+          <li>Paste this command and press <strong>Enter</strong>:</li>
+        </ol>
+        <div class="cmd-box">
+          <code id="guideWinCmd">irm ${escapeHtml(baseUrl)}/install.ps1 | iex</code>
+          <button type="button" class="copy-chip" data-copy-target="guideWinCmd">Copy</button>
+        </div>
+
+        <p><strong>Option B — 1-Click <code>.exe</code> Installer (or Zero-Install Portable):</strong></p>
+        <ol>
+          <li>Download <a style="color:#8ab4f8" href="/win"><strong>Duo 1-Click Installer (.exe)</strong></a> — or <a style="color:#8ab4f8" href="/win-portable"><strong>Duo Portable (.exe — No Install)</strong></a> for locked office PCs.</li>
+          <li>If Edge/Chrome says <em>"isn't commonly downloaded"</em>: click <strong>⋯ → Keep → Show more → Keep anyway</strong>.</li>
+          <li>If blue <em>"Windows protected your PC"</em> appears: click <strong>More info → Run anyway</strong>.</li>
+        </ol>
+
+        <hr style="border:0;border-top:1px solid #3c4043;margin:26px 0;" />
+
+        <h2>Part 3 — How to Connect &amp; Host Safety Shortcuts</h2>
+        <ul>
+          <li><strong>To Share Your Screen:</strong> Open Duo → click <strong>Generate Code</strong> → share your <strong>9-digit Access ID</strong> and <strong>6-digit PIN</strong> → click <strong>Share (View + Control)</strong> or <strong>Share (View Only)</strong> when prompted.</li>
+          <li><strong>To Control Another Device:</strong> Enter the remote computer's <strong>Access ID</strong> and <strong>PIN</strong> in Duo (or at <a style="color:#8ab4f8" href="/">${escapeHtml(baseUrl)}</a> on any browser/phone) and click <strong>Connect</strong>.</li>
+          <li><strong>Instant Safety Shortcuts (Host):</strong> Press <strong>Cmd/Ctrl + Shift + P</strong> anytime to <strong>Pause &amp; Blank</strong> your screen, or <strong>Cmd/Ctrl + Shift + Esc</strong> to <strong>Disconnect immediately</strong>.</li>
+        </ul>
+
+        <h2>Quick Instructions to Send to a Friend</h2>
+        <div class="plans">
+          <div class="plan-box">
+            <strong>For a Friend on Mac</strong>
+            <pre id="shareMacMsg" class="share-pre">Install Duo on your Mac (15 sec):
+1. Press Cmd + Space, type Terminal, press Enter.
+2. Paste &amp; press Enter:
+curl -fsSL ${escapeHtml(baseUrl)}/install.sh | bash
+3. Allow Screen Recording &amp; Accessibility, click Generate Code, and send me your ID + PIN.</pre>
+            <button type="button" class="copy-chip" data-copy-target="shareMacMsg">Copy Mac Message</button>
+          </div>
+          <div class="plan-box">
+            <strong>For a Friend on Windows</strong>
+            <pre id="shareWinMsg" class="share-pre">Install Duo on your Windows PC (15 sec):
+1. Press Win + X and click Terminal (or PowerShell).
+2. Paste &amp; press Enter:
+irm ${escapeHtml(baseUrl)}/install.ps1 | iex
+3. Click Generate Code in Duo and send me your 9-digit ID + 6-digit PIN.</pre>
+            <button type="button" class="copy-chip" data-copy-target="shareWinMsg">Copy Windows Message</button>
+          </div>
+        </div>
+      `,
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.status(200).send(html);
+  });
 
   app.get('/pricing', (_req, res) => {
     const cfg = typeof getBillingConfig === 'function' ? getBillingConfig() : null;

@@ -130,13 +130,16 @@ describe('Cashfree billing, license verification, KYC pages & Pro gating', () =>
     const host = await connectClient(baseUrl);
     const controller = await connectClient(baseUrl);
     try {
-      // 1. KYC & Checkout pages must all render HTTP 200 with ₹199 & ₹1,000 plans.
-      for (const route of ['/checkout', '/pricing', '/terms', '/privacy', '/refund']) {
+      // 1. KYC, Install Guide & Checkout pages must all render HTTP 200 with ₹199 & ₹1,000 plans.
+      for (const route of ['/guide', '/guide.js', '/checkout', '/pricing', '/terms', '/privacy', '/refund']) {
         const r = await fetch(`${baseUrl}${route}`);
         assert.equal(r.status, 200, `Expected 200 on ${route}`);
-        const html = await r.text();
-        assert.match(html, /Duo/);
+        const text = await r.text();
+        assert.ok(text.length > 50);
       }
+      const guideHtml = await (await fetch(`${baseUrl}/guide`)).text();
+      assert.match(guideHtml, /install\.sh/);
+      assert.match(guideHtml, /install\.ps1/);
       const pricingHtml = await (await fetch(`${baseUrl}/pricing`)).text();
       assert.match(pricingHtml, /₹199/);
       assert.match(pricingHtml, /₹1,000/);
