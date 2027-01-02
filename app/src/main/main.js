@@ -90,6 +90,15 @@ function buildMobileUrl(signalingUrl, deviceId, lanIps) {
 }
 
 const IS_SMOKE = process.env.SMOKE_TEST === '1';
+let smokeUserDataDir = '';
+if (IS_SMOKE) {
+  try {
+    smokeUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'duo-smoke-userdata-'));
+    app.setPath('userData', smokeUserDataDir);
+  } catch {
+    // ignore fallback
+  }
+}
 const ASSETS_DIR = path.join(__dirname, '..', '..', 'assets');
 const DEFAULT_SETTINGS = {
   signalingUrl: loadDefaultSignalingUrl(),
@@ -213,24 +222,32 @@ function readSettings() {
   } catch {
     parsed = {};
   }
-  const merged = { ...DEFAULT_SETTINGS, ...parsed };
-  if (process.env.REMOTE_DESK_SIGNALING_URL) {
-    merged.signalingUrl = process.env.REMOTE_DESK_SIGNALING_URL;
-  } else if (
-    merged.signalingUrl === 'http://localhost:4000' &&
+  const diskMerged = { ...DEFAULT_SETTINGS, ...parsed };
+  let needsDiskHeal = false;
+  if (
+    !process.env.REMOTE_DESK_SIGNALING_URL &&
+    /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/i.test(String(diskMerged.signalingUrl || '')) &&
     DEFAULT_SETTINGS.signalingUrl !== 'http://localhost:4000'
   ) {
-    merged.signalingUrl = DEFAULT_SETTINGS.signalingUrl;
+    diskMerged.signalingUrl = DEFAULT_SETTINGS.signalingUrl;
+    needsDiskHeal = true;
   }
-  if (!merged.installId || typeof merged.installId !== 'string' || merged.installId.length < 16) {
-    merged.installId = `inst_${crypto.randomBytes(16).toString('hex')}`;
+  if (!diskMerged.installId || typeof diskMerged.installId !== 'string' || diskMerged.installId.length < 16) {
+    diskMerged.installId = `inst_${crypto.randomBytes(16).toString('hex')}`;
+    needsDiskHeal = true;
+  }
+  if (needsDiskHeal && !IS_SMOKE) {
     try {
       const filePath = getSettingsPath();
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, JSON.stringify(merged, null, 2), 'utf8');
+      fs.writeFileSync(filePath, JSON.stringify(diskMerged, null, 2), 'utf8');
     } catch {
       // ignore read-only test dir
     }
+  }
+  const merged = { ...diskMerged };
+  if (process.env.REMOTE_DESK_SIGNALING_URL) {
+    merged.signalingUrl = process.env.REMOTE_DESK_SIGNALING_URL;
   }
   return merged;
 }
@@ -1011,6 +1028,13 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  if (smokeUserDataDir) {
+    try {
+      fs.rmSync(smokeUserDataDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
 });
 
 app.on('window-all-closed', () => {

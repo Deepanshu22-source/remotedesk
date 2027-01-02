@@ -153,7 +153,8 @@
   let mobCheckoutSessionId = '';
   let didShowStartupMobPopup = false;
   let mobBillingCfg = {
-    billingEnabled: true,
+    loaded: false,
+    billingEnabled: false,
     monthlyLabel: '₹199',
     monthlyBadge: '30-Day Pass',
     yearlyLabel: '₹1,000',
@@ -175,6 +176,7 @@
 
   function applyMobBillingConfig(cfg) {
     if (!cfg || typeof cfg !== 'object') return;
+    mobBillingCfg.loaded = true;
     mobBillingCfg.billingEnabled = cfg.billingEnabled !== false;
     mobBillingCfg.freeSessionMinutes = Number(cfg.freeSessionMinutes ?? 5);
     mobBillingCfg.maxDevicesPerLicense = Number(cfg.maxDevicesPerLicense || 1);
@@ -231,7 +233,7 @@
   function renderMobSubUI() {
     const pill = $('btnMobilePlanBadge');
     if (pill) {
-      if (!mobBillingCfg.billingEnabled) {
+      if (!mobBillingCfg.loaded || !mobBillingCfg.billingEnabled) {
         pill.classList.add('hidden');
       } else {
         pill.classList.remove('hidden');
@@ -2509,7 +2511,13 @@
     bindUI();
     renderMobSubUI();
     Promise.all([refreshMobBillingConfig(), verifyStoredMobLicense()]).finally(() => {
-      if (!didShowStartupMobPopup && mobBillingCfg.billingEnabled && !mobSub.isPro && !idFromUrl) {
+      if (
+        !didShowStartupMobPopup &&
+        mobBillingCfg.loaded &&
+        mobBillingCfg.billingEnabled &&
+        !mobSub.isPro &&
+        !idFromUrl
+      ) {
         didShowStartupMobPopup = true;
         openMobSubModal();
       }

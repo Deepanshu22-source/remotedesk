@@ -17,12 +17,13 @@
   let didAutoStartHosting = false;
   let updateDismissedVersion = '';
   let currentUpdaterState = null;
+  const BILLING_ENABLED_CACHE_KEY = 'duo.billingEnabled.cached.v1';
   let selectedSubPlan = 'yearly';
   let activeCheckoutSessionId = '';
   let didShowStartupSubPopup = false;
   let billingConfig = {
     loaded: false,
-    billingEnabled: true,
+    billingEnabled: localStorage.getItem(BILLING_ENABLED_CACHE_KEY) === 'true',
     monthlyLabel: '₹199',
     monthlyBadge: '30-Day Pass',
     yearlyLabel: '₹1,000',
@@ -48,6 +49,11 @@
     if (!cfg || typeof cfg !== 'object') return;
     billingConfig.loaded = true;
     billingConfig.billingEnabled = cfg.billingEnabled !== false;
+    try {
+      localStorage.setItem(BILLING_ENABLED_CACHE_KEY, String(billingConfig.billingEnabled));
+    } catch {
+      // ignore
+    }
     billingConfig.freeSessionMinutes = Number(cfg.freeSessionMinutes ?? 5);
     billingConfig.maxDevicesPerLicense = Number(cfg.maxDevicesPerLicense || 1);
     const monthly = (cfg.plans || []).find((p) => p.id === 'monthly');
@@ -108,7 +114,7 @@
   function renderSubscriptionUI() {
     const pill = $('btnPlanBadge');
     if (pill) {
-      if (!billingConfig.billingEnabled) {
+      if (!billingConfig.loaded || !billingConfig.billingEnabled) {
         pill.classList.add('hidden');
       } else {
         pill.classList.remove('hidden');
@@ -1997,6 +2003,7 @@
       Promise.all([refreshBillingConfigFromServer(), verifySavedLicenseWithServer()]).finally(() => {
         if (
           !didShowStartupSubPopup &&
+          billingConfig.loaded &&
           billingConfig.billingEnabled &&
           !subscriptionState.isPro &&
           $('approvalModal')?.classList.contains('hidden') &&
